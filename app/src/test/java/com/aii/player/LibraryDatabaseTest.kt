@@ -1,0 +1,72 @@
+package com.aii.player
+
+import androidx.test.core.app.ApplicationProvider
+import com.aii.player.data.db.LibraryDatabaseHelper
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37])
+class LibraryDatabaseTest {
+
+    private lateinit var db: LibraryDatabaseHelper
+
+    @Before
+    fun setUp() {
+        db = LibraryDatabaseHelper(ApplicationProvider.getApplicationContext())
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun videoSongLabel_togglePersistsCorrectly() {
+        val videoUri = "content://media/external/video/media/101"
+        assertFalse(videoUri in db.getLabeledVideoUris())
+
+        db.setVideoLabeled(videoUri, true)
+        assertTrue(videoUri in db.getLabeledVideoUris())
+
+        db.setVideoLabeled(videoUri, false)
+        assertFalse(videoUri in db.getLabeledVideoUris())
+    }
+
+    @Test
+    fun audioVideoPair_maintainsOneToOneIntegrityAndOffsetUpdates() {
+        val audio1 = "content://media/external/audio/media/1"
+        val audio2 = "content://media/external/audio/media/2"
+        val video1 = "content://media/external/video/media/10"
+
+        db.upsertPair(audio1, video1, videoOffsetMs = 2_500L)
+        val initialPairs = db.getAllPairs()
+        assertEquals(1, initialPairs.size)
+        assertEquals(audio1, initialPairs[0].audioUri)
+        assertEquals(video1, initialPairs[0].videoUri)
+        assertEquals(2_500L, initialPairs[0].videoOffsetMs)
+        assertTrue(video1 in db.getLabeledVideoUris())
+
+        // Update offset
+        db.updatePairOffset(audio1, -1_200L)
+        assertEquals(-1_200L, db.getAllPairs().single().videoOffsetMs)
+
+        // Linking same video to another audio replaces old 1:1 link cleanly
+        db.upsertPair(audio2, video1, videoOffsetMs = 500L)
+        val replaced = db.getAllPairs()
+        assertEquals(1, replaced.size)
+        assertEquals(audio2, replaced[0].audioUri)
+        assertEquals(500L, replaced[0].videoOffsetMs)
+
+        // Unlink
+        db.deletePairByAudioUri(audio2)
+        assertTrue(db.getAllPairs().isEmpty())
+    }
+}
