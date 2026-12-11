@@ -56,30 +56,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SHA256=$(sha256sum A-II-Player-v1.0.0-android17.apk | awk '{print $1}')
-          NOTES="## A-II Player v1.0.0 — ネイティブ Android APK (Android 17 / API 37)
-
-          POCO F7（HyperOS 4 / Android 17）向けにビルド・数値検証済みのネイティブ APK です。
-
-          ### インストール方法（POCO F7）
-          1. 下の **Assets** から \`A-II-Player-v1.0.0-android17.apk\` をダウンロードしてタップしインストールします。
-          2. 起動時に音声・動画・通知の権限を許可します。
-          3. 画面オフ時のバックグラウンド再生を安定させるため、HyperOS のアプリ情報から **バッテリー節約 →「制限なし」** に設定することを推奨します。
-
-          ### ビルド & 無劣化数値証明情報
-          - **Package**: \`com.aii.player\`
-          - **Target / Compile SDK**: Android 17 (API 37) / minSdk 29
-          - **APK SHA-256**: \`${SHA256}\`
-          - **Media3 無劣化パイプライン検証 (48kHz & 44.1kHz 16-bit 2ch)**:
-            - AudioProcessor 段数: \`0\`（完全バイパス） / Gain: \`1.000000\` / Speed: \`1.00x\`
-            - ビット一致率: **100.000000%** / 最大誤差: **0 LSB** / Null差分残差: **−∞ dBFS** / SHA-256: **完全一致**
-            - 陰性対照（1サンプル +1 LSB 改変）: 正常検知（1 LSB / -140.13 dBFS）"
+          NOTES="SHA-256: \`${SHA256}\`"
 
           if gh release view v1.0.0 >/dev/null 2>&1; then
             gh release upload v1.0.0 A-II-Player-v1.0.0-android17.apk --clobber
-            gh release edit v1.0.0 --notes "$NOTES"
+            gh release edit v1.0.0 --title "A-II Player v1.0.0" --notes "$NOTES"
           else
             gh release create v1.0.0 A-II-Player-v1.0.0-android17.apk \
               --target main \
-              --title "A-II Player v1.0.0 (Android 17 / POCO F7 Native APK)" \
+              --title "A-II Player v1.0.0" \
               --notes "$NOTES"
           fi

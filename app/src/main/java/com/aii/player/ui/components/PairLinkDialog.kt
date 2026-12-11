@@ -45,10 +45,6 @@ import com.aii.player.ui.theme.AccentRose
 import com.aii.player.ui.theme.SurfaceVariantDark
 import com.aii.player.ui.theme.TextSecondary
 
-/**
- * Dialog for linking an Audio file with a Video file as the "same song" (YouTube Music style),
- * plus configuring initial intro offset compensation.
- */
 @Composable
 fun PairLinkDialog(
     initialAudio: AudioItem? = null,
@@ -89,14 +85,8 @@ fun PairLinkDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = when {
-                    selectingVideo -> "「${initialAudio?.title}」に動画をリンク"
-                    selectingAudio -> "「${initialVideo?.title}」に曲をリンク"
-                    else -> "曲と動画のペア設定"
-                },
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                text = "リンク",
+                style = MaterialTheme.typography.titleMedium
             )
         },
         text = {
@@ -105,9 +95,7 @@ fun PairLinkDialog(
                     OutlinedTextField(
                         value = filterText,
                         onValueChange = { filterText = it },
-                        placeholder = {
-                            Text(if (selectingVideo) "動画を検索..." else "音楽ファイルを検索...")
-                        },
+                        placeholder = { Text("検索") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -115,61 +103,43 @@ fun PairLinkDialog(
                 }
 
                 if (selectingVideo) {
-                    if (filteredVideos.isEmpty()) {
-                        Text(
-                            text = "リンク可能な動画が見つかりません",
-                            color = TextSecondary,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
-                    } else {
-                        LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
-                            items(filteredVideos, key = { it.uriString }) { video ->
-                                val isSelected = video.uriString == selectedVideoUri
-                                SelectableMediaRow(
-                                    title = video.title,
-                                    subtitle = "${formatDurationMs(video.durationMs)} • ${video.relativePath.trimEnd('/')}",
-                                    uriString = video.uriString,
-                                    isVideo = true,
-                                    isSelected = isSelected,
-                                    onClick = { selectedVideoUri = video.uriString }
-                                )
-                            }
+                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                        items(filteredVideos, key = { it.uriString }) { video ->
+                            val isSelected = video.uriString == selectedVideoUri
+                            SelectableMediaRow(
+                                title = video.title,
+                                subtitle = formatDurationMs(video.durationMs),
+                                uriString = video.uriString,
+                                isVideo = true,
+                                isSelected = isSelected,
+                                onClick = { selectedVideoUri = video.uriString }
+                            )
                         }
                     }
                 } else if (selectingAudio) {
-                    if (filteredAudios.isEmpty()) {
-                        Text(
-                            text = "リンク可能な音楽ファイルが見つかりません",
-                            color = TextSecondary,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        )
-                    } else {
-                        LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
-                            items(filteredAudios, key = { it.uriString }) { audio ->
-                                val isSelected = audio.uriString == selectedAudioUri
-                                SelectableMediaRow(
-                                    title = audio.title,
-                                    subtitle = "${audio.artist.ifBlank { "ローカル音源" }} • ${formatDurationMs(audio.durationMs)}",
-                                    uriString = audio.uriString,
-                                    albumId = audio.albumId,
-                                    isVideo = false,
-                                    isSelected = isSelected,
-                                    onClick = { selectedAudioUri = audio.uriString }
-                                )
-                            }
+                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                        items(filteredAudios, key = { it.uriString }) { audio ->
+                            val isSelected = audio.uriString == selectedAudioUri
+                            SelectableMediaRow(
+                                title = audio.title,
+                                subtitle = formatDurationMs(audio.durationMs),
+                                uriString = audio.uriString,
+                                albumId = audio.albumId,
+                                isVideo = false,
+                                isSelected = isSelected,
+                                onClick = { selectedAudioUri = audio.uriString }
+                            )
                         }
                     }
                 } else {
                     Text(
-                        text = "曲: ${initialAudio?.title ?: "-"}",
+                        text = initialAudio?.title ?: "-",
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "動画: ${initialVideo?.title ?: "-"}",
+                        text = initialVideo?.title ?: "-",
                         style = MaterialTheme.typography.bodySmall,
                         color = AccentRose,
                         maxLines = 1,
@@ -182,15 +152,10 @@ fun PairLinkDialog(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "イントロズレ補正（動画オフセット）: ${formatOffsetMs(offsetMs)}",
+                    text = "オフセット ${formatOffsetMs(offsetMs)}",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = AccentCyan
-                )
-                Text(
-                    text = "MV冒頭に演出があり動画の歌い出しが遅い場合は＋に設定します（再生画面でも微調整可能）",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
@@ -230,7 +195,7 @@ fun PairLinkDialog(
                     ) {
                         Icon(Icons.Rounded.LinkOff, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("この曲と動画のリンクを解除")
+                        Text("解除")
                     }
                 }
             }
@@ -247,7 +212,7 @@ fun PairLinkDialog(
                     }
                 }
             ) {
-                Text("リンクを保存")
+                Text("保存")
             }
         },
         dismissButton = {
@@ -309,7 +274,7 @@ private fun SelectableMediaRow(
             if (isSelected) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "選択中",
+                    contentDescription = null,
                     tint = AccentCyan
                 )
             }
@@ -322,5 +287,5 @@ fun formatOffsetMs(offsetMs: Long): String {
     val absMs = kotlin.math.abs(offsetMs)
     val sec = absMs / 1000L
     val rem = absMs % 1000L
-    return "${sign}${sec}.${String.format("%03d", rem)}秒"
+    return "${sign}${sec}.${String.format("%03d", rem)}s"
 }

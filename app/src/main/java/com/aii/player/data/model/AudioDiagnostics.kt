@@ -4,8 +4,8 @@ data class AudioSignalPathState(
     val isPlaying: Boolean = false,
     val activeTitle: String = "",
     val activeMode: PlaybackMode = PlaybackMode.AUDIO,
-    val sourceKindLabel: String = "待機中",
-    val decoderName: String = "未初期化",
+    val sourceKindLabel: String = "-",
+    val decoderName: String = "-",
     val inputMimeType: String = "-",
     val inputSampleRateHz: Int = 0,
     val inputChannelCount: Int = 0,
@@ -21,8 +21,8 @@ data class AudioSignalPathState(
     val playbackSpeed: Float = 1.0f,
     val playbackPitch: Float = 1.0f,
     val audioProcessorCount: Int = 0,
-    val outputDeviceName: String = "不明",
-    val outputDeviceType: String = "不明",
+    val outputDeviceName: String = "-",
+    val outputDeviceType: String = "-",
     val systemOutputSampleRateHz: Int = 0,
     val systemFramesPerBuffer: Int = 0,
     val usbBitPerfectSupported: Boolean? = null
@@ -55,7 +55,7 @@ data class PcmComparisonMetrics(
 ) {
     fun formattedNullResidual(): String =
         if (nullResidualDbFs.isInfinite() && nullResidualDbFs < 0) {
-            "−∞ dBFS（完全無音）"
+            "−∞ dBFS"
         } else {
             String.format("%.2f dBFS", nullResidualDbFs)
         }
@@ -86,29 +86,11 @@ data class PipelineVerificationReport(
             !negativeControlResult.sha256Matched
 
     fun toPlainTextReport(): String = buildString {
-        appendLine("=== A-II Player 無劣化（ビット完全一致）数値証明レポート ===")
-        appendLine("端末: $deviceManufacturer $deviceModel")
-        appendLine("OS: Android $androidRelease (API $sdkInt)")
-        appendLine("AudioProcessor段数: $audioProcessorCount (完全バイパス)")
-        appendLine("プレイヤー音量ゲイン: ${String.format("%.6f", playerGain)} (ユニティゲイン)")
-        appendLine("再生速度/ピッチ: ${String.format("%.2fx", playbackSpeed)} / 1.00x (Sonic無効)")
-        appendLine("総合判定: ${if (allLosslessChecksPassed && negativeControlDetectedAlteration) "PASS（100%無劣化証明完了）" else "FAIL"}")
-        appendLine()
+        appendLine("A-II Player | $deviceManufacturer $deviceModel | Android $androidRelease (API $sdkInt)")
+        appendLine("DSP=$audioProcessorCount Gain=${String.format("%.4f", playerGain)} Speed=${String.format("%.2fx", playbackSpeed)}")
         for (r in results) {
-            appendLine("[テスト] ${r.testLabel}")
-            appendLine("  フォーマット: ${r.sampleRateHz} Hz / ${r.bitDepth}-bit / ${r.channelCount}ch")
-            appendLine("  比較サンプル数: ${r.totalSamples} samples (${r.totalBits} bits)")
-            appendLine("  ビット一致率: ${String.format("%.6f%%", r.bitMatchPercent)}")
-            appendLine("  最大誤差: ${r.maxAbsErrorLsb} LSB")
-            appendLine("  RMS誤差: ${String.format("%.9f", r.rmsError)}")
-            appendLine("  差分(Null残差): ${r.formattedNullResidual()}")
-            appendLine("  相関係数: ${String.format("%.9f", r.pearsonCorrelation)}")
-            appendLine("  元PCM SHA-256:  ${r.sourceSha256}")
-            appendLine("  出力PCM SHA-256: ${r.outputSha256}")
-            appendLine("  判定: ${if (r.isBitExact) "PASS (100% BIT-EXACT)" else "FAIL"}")
-            appendLine()
+            appendLine("${r.testLabel}: ${if (r.isBitExact) "PASS" else "FAIL"} | BitMatch=${String.format("%.6f%%", r.bitMatchPercent)} | MaxErr=${r.maxAbsErrorLsb}LSB | Null=${r.formattedNullResidual()} | r=${String.format("%.9f", r.pearsonCorrelation)} | SHA256=${if (r.sha256Matched) "MATCH" else "DIFF"}")
         }
-        appendLine("[陰性対照実験] ${negativeControlResult.testLabel}")
-        appendLine("  意図的1LSB改変の検知: ${if (negativeControlDetectedAlteration) "正常検知 (最大誤差 ${negativeControlResult.maxAbsErrorLsb} LSB / ${negativeControlResult.formattedNullResidual()})" else "検知失敗"}")
+        appendLine("${negativeControlResult.testLabel}: ${if (negativeControlDetectedAlteration) "PASS" else "FAIL"} | MaxErr=${negativeControlResult.maxAbsErrorLsb}LSB | Null=${negativeControlResult.formattedNullResidual()}")
     }
 }

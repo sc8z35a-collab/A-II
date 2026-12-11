@@ -110,7 +110,7 @@ object LibraryMergeEngine {
             result += LibraryTrack(
                 trackId = "pair:${audio.uriString}",
                 title = pair.customTitle?.takeIf { it.isNotBlank() } ?: audio.title,
-                subtitle = audio.artist.ifBlank { "動画リンク済み" },
+                subtitle = audio.artist,
                 kind = TrackKind.PAIRED,
                 audioItem = audio,
                 videoItem = video,
@@ -126,7 +126,7 @@ object LibraryMergeEngine {
             result += LibraryTrack(
                 trackId = "audio:${audio.uriString}",
                 title = audio.title,
-                subtitle = audio.artist.ifBlank { audio.album.ifBlank { "ローカル音源" } },
+                subtitle = audio.artist.ifBlank { audio.album },
                 kind = TrackKind.AUDIO_ONLY,
                 audioItem = audio,
                 videoItem = null,
@@ -143,7 +143,7 @@ object LibraryMergeEngine {
             result += LibraryTrack(
                 trackId = "video:${video.uriString}",
                 title = video.title,
-                subtitle = "曲ラベル動画 • ${video.relativePath.trimEnd('/').ifBlank { "動画" }}",
+                subtitle = "",
                 kind = TrackKind.VIDEO_LABELED,
                 audioItem = null,
                 videoItem = video,

@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,7 +61,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import com.aii.player.data.model.AudioSignalPathState
 import com.aii.player.data.model.LibraryTrack
 import com.aii.player.data.model.PlaybackMode
 import com.aii.player.ui.components.MediaThumbnail
@@ -73,7 +72,6 @@ import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SurfaceDark
 import com.aii.player.ui.theme.SurfaceVariantDark
 import com.aii.player.ui.theme.TextSecondary
-import com.aii.player.ui.theme.VerifiedTeal
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -86,7 +84,6 @@ fun NowPlayingScreen(
     durationMs: Long,
     repeatMode: Int,
     shuffleEnabled: Boolean,
-    signalPath: AudioSignalPathState,
     onCollapse: () -> Unit,
     onSwitchMode: (PlaybackMode) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -97,7 +94,6 @@ fun NowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onOpenPairDialog: () -> Unit,
     onAdjustOffset: (Long) -> Unit,
-    onOpenDiagnostics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showOffsetControls by remember { mutableStateOf(false) }
@@ -127,7 +123,6 @@ fun NowPlayingScreen(
             .padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Bar with YouTube Music style [ Song | Video ] pill toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -162,7 +157,7 @@ fun NowPlayingScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("MV動画をリンク", style = MaterialTheme.typography.labelMedium)
+                        Text("リンク", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -170,7 +165,7 @@ fun NowPlayingScreen(
             IconButton(onClick = onOpenPairDialog) {
                 Icon(
                     imageVector = Icons.Rounded.Tune,
-                    contentDescription = "ペアとオフセット設定",
+                    contentDescription = "設定",
                     tint = if (track.isPaired) AccentRose else TextSecondary
                 )
             }
@@ -178,7 +173,6 @@ fun NowPlayingScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Main visual area: Video surface OR Album artwork
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -195,55 +189,18 @@ fun NowPlayingScreen(
                         .background(Color.Black)
                 )
             } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    MediaThumbnail(
-                        uriString = track.uriForMode(PlaybackMode.AUDIO),
-                        albumId = track.audioItem?.albumId,
-                        isVideo = track.audioItem == null,
-                        size = 270.dp,
-                        cornerRadius = 22.dp
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Surface(
-                        color = VerifiedTeal.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable(onClick = onOpenDiagnostics)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Verified,
-                                contentDescription = null,
-                                tint = VerifiedTeal,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            val rateLabel = if (signalPath.audioTrackSampleRateHz > 0) {
-                                "${signalPath.audioTrackSampleRateHz / 1000.0}kHz"
-                            } else {
-                                "素通し"
-                            }
-                            Text(
-                                text = "DSP 0段 • Gain 1.00 • $rateLabel • ${signalPath.outputDeviceType}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = VerifiedTeal,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+                MediaThumbnail(
+                    uriString = track.uriForMode(PlaybackMode.AUDIO),
+                    albumId = track.audioItem?.albumId,
+                    isVideo = track.audioItem == null,
+                    size = 280.dp,
+                    cornerRadius = 22.dp
+                )
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Track title & subtitle
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -256,22 +213,16 @@ fun NowPlayingScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = when {
-                        track.isPaired && mode == PlaybackMode.VIDEO ->
-                            "ペア動画再生中 • オフセット ${formatOffsetMs(track.videoOffsetMs)}"
-                        track.isPaired ->
-                            "ペア音楽ファイル再生中 • ${track.subtitle}"
-                        track.hasVideo && mode == PlaybackMode.AUDIO ->
-                            "曲ラベル動画（音声のみ・画面オフ再生対応）"
-                        else -> track.subtitle
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (mode == PlaybackMode.VIDEO) AccentRose else TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (track.subtitle.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = track.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             if (track.isPaired) {
                 Surface(
@@ -282,7 +233,7 @@ fun NowPlayingScreen(
                         .clickable { showOffsetControls = !showOffsetControls }
                 ) {
                     Text(
-                        text = if (showOffsetControls) "ズレ補正を閉じる" else "ズレ補正",
+                        text = formatOffsetMs(track.videoOffsetMs),
                         style = MaterialTheme.typography.labelSmall,
                         color = AccentCyan,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -291,7 +242,6 @@ fun NowPlayingScreen(
             }
         }
 
-        // Quick inline offset tuner for paired Audio <-> Video tracks
         if (track.isPaired && showOffsetControls) {
             Spacer(modifier = Modifier.height(8.dp))
             Surface(
@@ -299,45 +249,38 @@ fun NowPlayingScreen(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text(
-                        text = "切替ズレ補正: ${formatOffsetMs(track.videoOffsetMs)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AccentCyan
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = { onAdjustOffset(track.videoOffsetMs - 500L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("-0.5s", style = MaterialTheme.typography.labelSmall) }
-                        FilledTonalButton(
-                            onClick = { onAdjustOffset(track.videoOffsetMs - 100L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("-0.1s", style = MaterialTheme.typography.labelSmall) }
-                        FilledTonalButton(
-                            onClick = { onAdjustOffset(0L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("0", style = MaterialTheme.typography.labelSmall) }
-                        FilledTonalButton(
-                            onClick = { onAdjustOffset(track.videoOffsetMs + 100L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("+0.1s", style = MaterialTheme.typography.labelSmall) }
-                        FilledTonalButton(
-                            onClick = { onAdjustOffset(track.videoOffsetMs + 500L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("+0.5s", style = MaterialTheme.typography.labelSmall) }
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { onAdjustOffset(track.videoOffsetMs - 500L) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("-0.5s", style = MaterialTheme.typography.labelSmall) }
+                    FilledTonalButton(
+                        onClick = { onAdjustOffset(track.videoOffsetMs - 100L) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("-0.1s", style = MaterialTheme.typography.labelSmall) }
+                    FilledTonalButton(
+                        onClick = { onAdjustOffset(0L) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("0", style = MaterialTheme.typography.labelSmall) }
+                    FilledTonalButton(
+                        onClick = { onAdjustOffset(track.videoOffsetMs + 100L) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("+0.1s", style = MaterialTheme.typography.labelSmall) }
+                    FilledTonalButton(
+                        onClick = { onAdjustOffset(track.videoOffsetMs + 500L) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("+0.5s", style = MaterialTheme.typography.labelSmall) }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Seek bar
         Slider(
             value = sliderValue,
             onValueChange = { fraction ->
@@ -375,7 +318,6 @@ fun NowPlayingScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Transport controls
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -391,7 +333,7 @@ fun NowPlayingScreen(
             IconButton(onClick = onSkipPrevious, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.SkipPrevious,
-                    contentDescription = "前の曲",
+                    contentDescription = "前",
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -415,7 +357,7 @@ fun NowPlayingScreen(
             IconButton(onClick = onSkipNext, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "次の曲",
+                    contentDescription = "次",
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -445,7 +387,7 @@ private fun ModeSwitchPill(
     ) {
         Row(modifier = Modifier.padding(4.dp)) {
             SegmentButton(
-                label = if (isPaired) "曲" else "音声のみ",
+                label = if (isPaired) "曲" else "音声",
                 icon = Icons.Rounded.MusicNote,
                 selected = currentMode == PlaybackMode.AUDIO,
                 activeColor = AccentCyan,
@@ -467,7 +409,7 @@ private fun ModeSwitchPill(
 @Composable
 private fun SegmentButton(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     selected: Boolean,
     activeColor: Color,
     activeContentColor: Color,
