@@ -38,10 +38,10 @@ jobs:
       - name: Run numerical lossless proof & unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Build Native Android 17 APK
+      - name: Build Native Android 17 Release APK (R8 Optimized)
         run: |
-          ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk A-II-Player-v1.0.0-android17.apk
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk A-II-Player-v1.0.0-android17.apk
           sha256sum A-II-Player-v1.0.0-android17.apk
 
       - name: Upload APK artifact

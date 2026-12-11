@@ -1,5 +1,8 @@
 package com.aii.player.data.model
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class AudioSignalPathState(
     val isPlaying: Boolean = false,
     val activeTitle: String = "",
@@ -34,6 +37,7 @@ data class AudioSignalPathState(
             playbackPitch == 1.0f
 }
 
+@Immutable
 data class PcmComparisonMetrics(
     val testLabel: String,
     val sampleRateHz: Int,
@@ -61,6 +65,7 @@ data class PcmComparisonMetrics(
         }
 }
 
+@Immutable
 data class PipelineVerificationReport(
     val timestampMs: Long,
     val deviceManufacturer: String,

@@ -1,5 +1,7 @@
 package com.aii.player.data.model
 
+import androidx.compose.runtime.Immutable
+
 enum class PlaybackMode {
     AUDIO,
     VIDEO
@@ -11,6 +13,7 @@ enum class TrackKind {
     PAIRED
 }
 
+@Immutable
 data class AudioItem(
     val id: Long,
     val uriString: String,
@@ -23,8 +26,11 @@ data class AudioItem(
     val dateAddedSec: Long,
     val albumId: Long,
     val relativePath: String
-)
+) {
+    val durationText: String = formatCompactDuration(durationMs)
+}
 
+@Immutable
 data class VideoItem(
     val id: Long,
     val uriString: String,
@@ -37,8 +43,11 @@ data class VideoItem(
     val width: Int,
     val height: Int,
     val relativePath: String
-)
+) {
+    val durationText: String = formatCompactDuration(durationMs)
+}
 
+@Immutable
 data class MediaPair(
     val audioUri: String,
     val videoUri: String,
@@ -47,6 +56,7 @@ data class MediaPair(
     val updatedAtMs: Long = 0L
 )
 
+@Immutable
 data class LibraryTrack(
     val trackId: String,
     val title: String,
@@ -61,6 +71,11 @@ data class LibraryTrack(
     val hasVideo: Boolean get() = videoItem != null
     val hasAudioSource: Boolean get() = audioItem != null
     val isPaired: Boolean get() = audioItem != null && videoItem != null
+    val durationText: String = formatCompactDuration(durationMs)
+    val metaLine: String = if (subtitle.isNotBlank()) "$subtitle • $durationText" else durationText
+    val thumbnailUri: String? get() = audioItem?.uriString ?: videoItem?.uriString
+    val thumbnailAlbumId: Long? get() = audioItem?.albumId
+    val isVideoThumbnail: Boolean get() = audioItem == null
 
     fun uriForMode(mode: PlaybackMode): String = when (mode) {
         PlaybackMode.AUDIO -> audioItem?.uriString ?: requireNotNull(videoItem).uriString
@@ -75,6 +90,18 @@ data class LibraryTrack(
     fun mimeTypeForMode(mode: PlaybackMode): String = when (mode) {
         PlaybackMode.AUDIO -> audioItem?.mimeType ?: videoItem?.mimeType ?: ""
         PlaybackMode.VIDEO -> videoItem?.mimeType ?: audioItem?.mimeType ?: ""
+    }
+}
+
+fun formatCompactDuration(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val hours = totalSec / 3600L
+    val minutes = (totalSec % 3600L) / 60L
+    val seconds = totalSec % 60L
+    return if (hours > 0L) {
+        "$hours:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}"
+    } else {
+        "$minutes:${seconds.toString().padStart(2, '0')}"
     }
 }
 
@@ -95,9 +122,8 @@ object LibraryMergeEngine {
 
         val pairedAudioUris = HashSet<String>()
         val pairedVideoUris = HashSet<String>()
-        val result = ArrayList<LibraryTrack>()
+        val result = ArrayList<LibraryTrack>(audios.size + labeledVideoUris.size)
 
-        // 1. Paired Audio + Video items appear as a single unified track
         for (pair in pairs) {
             val audio = audioByUri[pair.audioUri] ?: continue
             val video = videoByUri[pair.videoUri] ?: continue
@@ -120,7 +146,6 @@ object LibraryMergeEngine {
             )
         }
 
-        // 2. Standalone audio files not part of a pair
         for (audio in audios) {
             if (audio.uriString in pairedAudioUris) continue
             result += LibraryTrack(
@@ -136,7 +161,6 @@ object LibraryMergeEngine {
             )
         }
 
-        // 3. Standalone videos explicitly labeled as "Song" by the user
         for (video in videos) {
             if (video.uriString in pairedVideoUris) continue
             if (video.uriString !in labeledVideoUris) continue
