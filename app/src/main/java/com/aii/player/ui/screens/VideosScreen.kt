@@ -82,20 +82,13 @@ fun VideosScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(
-                    text = "動画から「曲」を選択",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "チェックで曲一覧に追加 • リンクボタンで音楽ファイルと同一曲化",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AccentRose
-                )
-            }
+            Text(
+                text = "動画",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
             IconButton(onClick = onRefresh) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "動画を再スキャン")
+                Icon(Icons.Rounded.Refresh, contentDescription = "更新")
             }
         }
 
@@ -103,7 +96,7 @@ fun VideosScreen(
             value = query,
             onValueChange = { query = it },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            placeholder = { Text("動画タイトル・フォルダで検索") },
+            placeholder = { Text("検索") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
@@ -115,16 +108,14 @@ fun VideosScreen(
 
         if (!hasPermission) {
             EmptyStateBox(
-                title = "動画一覧の読み込み権限が必要です",
-                message = "端末内の動画を表示して「曲」ラベルを付けるため、メディアアクセスを許可してください。",
-                actionLabel = "権限を許可する",
+                title = "権限が必要です",
+                actionLabel = "許可",
                 onAction = onRequestPermission
             )
         } else if (filtered.isEmpty()) {
             EmptyStateBox(
-                title = "動画が見つかりません",
-                message = "端末内にMP4/MKV/WebMなどの動画ファイルがある場合、再スキャンをお試しください。",
-                actionLabel = "再スキャン",
+                title = "動画がありません",
+                actionLabel = "更新",
                 onAction = onRefresh
             )
         } else {
@@ -176,13 +167,8 @@ fun VideosScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val resText = if (video.width > 0 && video.height > 0) {
-                                    "${video.width}×${video.height}"
-                                } else {
-                                    video.mimeType.substringAfter('/')
-                                }
                                 Text(
-                                    text = "${formatDurationMs(video.durationMs)} • $resText • ${video.relativePath.trimEnd('/')}",
+                                    text = formatDurationMs(video.durationMs),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary,
                                     maxLines = 1,
@@ -190,24 +176,18 @@ fun VideosScreen(
                                 )
                                 if (pairedAudioTitle != null) {
                                     Text(
-                                        text = "曲とリンク済み: $pairedAudioTitle",
+                                        text = pairedAudioTitle,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = AccentCyan,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
-                                    )
-                                } else if (isChecked) {
-                                    Text(
-                                        text = "「曲」としてライブラリ登録済み（無変換再生）",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = AccentRose
                                     )
                                 }
                             }
                             IconButton(onClick = { onLinkVideoToAudio(video) }) {
                                 Icon(
                                     imageVector = Icons.Rounded.Link,
-                                    contentDescription = "音楽ファイルと同一曲にリンク",
+                                    contentDescription = "リンク",
                                     tint = if (pairedAudioTitle != null) AccentCyan else TextSecondary
                                 )
                             }

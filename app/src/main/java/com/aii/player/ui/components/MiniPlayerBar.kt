@@ -1,6 +1,5 @@
 package com.aii.player.ui.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -91,20 +90,22 @@ fun MiniPlayerBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = if (mode == PlaybackMode.VIDEO) "動画再生中 • ${track.subtitle}" else "曲再生中 • ${track.subtitle}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (mode == PlaybackMode.VIDEO) AccentRose else TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (track.subtitle.isNotBlank()) {
+                        Text(
+                            text = track.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 if (track.hasVideo) {
                     IconButton(onClick = onQuickSwitchMode) {
                         Icon(
                             imageVector = if (mode == PlaybackMode.VIDEO) Icons.Rounded.MusicNote else Icons.Rounded.Movie,
-                            contentDescription = "曲と動画を切替",
+                            contentDescription = "切替",
                             tint = if (mode == PlaybackMode.VIDEO) AccentCyan else AccentRose
                         )
                     }
@@ -120,7 +121,7 @@ fun MiniPlayerBar(
                 IconButton(onClick = onSkipNext) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "次の曲"
+                        contentDescription = "次"
                     )
                 }
             }

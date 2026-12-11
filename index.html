@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>A-II Player</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-light: #f6f8fb;
+      --bg-dark: #0b0d12;
+      --fg-light: #10141d;
+      --fg-dark: #f2f5fa;
+      --btn-bg-light: #0a7ea4;
+      --btn-bg-dark: #4cc9f0;
+      --btn-fg-light: #ffffff;
+      --btn-fg-dark: #05131a;
+
+      --bg: var(--bg-light);
+      --fg: var(--fg-light);
+      --btn-bg: var(--btn-bg-light);
+      --btn-fg: var(--btn-fg-light);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --fg: var(--fg-dark);
+        --btn-bg: var(--btn-bg-dark);
+        --btn-fg: var(--btn-fg-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --fg: light-dark(var(--fg-light), var(--fg-dark));
+        --btn-bg: light-dark(var(--btn-bg-light), var(--btn-bg-dark));
+        --btn-fg: light-dark(var(--btn-fg-light), var(--btn-fg-dark));
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+
+    main {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+      padding: 24px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 700;
+    }
+
+    a.apk {
+      display: inline-block;
+      padding: 14px 28px;
+      border-radius: 999px;
+      background: var(--btn-bg);
+      color: var(--btn-fg);
+      font-weight: 700;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>A-II Player</h1>
+    <a class="apk" href="https://github.com/sc8z35a-collab/A-II/releases/download/v1.0.0/A-II-Player-v1.0.0-android17.apk">APK ダウンロード</a>
+  </main>
+</body>
+</html>

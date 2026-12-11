@@ -394,16 +394,9 @@ class PlaybackCoordinator(private val context: Context) {
             putString(EXTRA_MODE, mode.name)
             putString(EXTRA_TRACK_KIND, track.kind.name)
         }
-        val subtitle = when {
-            track.isPaired && mode == PlaybackMode.VIDEO -> "${track.subtitle} • 動画"
-            track.isPaired && mode == PlaybackMode.AUDIO -> "${track.subtitle} • 曲"
-            track.kind == TrackKind.VIDEO_LABELED && mode == PlaybackMode.VIDEO -> "曲ラベル動画 • 映像"
-            track.kind == TrackKind.VIDEO_LABELED -> "曲ラベル動画 • 音声のみ"
-            else -> track.subtitle
-        }
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
-            .setArtist(subtitle)
+            .setArtist(track.subtitle)
             .setExtras(extras)
             .build()
 
@@ -415,13 +408,7 @@ class PlaybackCoordinator(private val context: Context) {
     }
 
     private fun updateDiagnosticsMetadata(track: LibraryTrack, mode: PlaybackMode) {
-        val sourceKind = when {
-            track.isPaired && mode == PlaybackMode.AUDIO -> "ペア音楽ファイル（原音素通し）"
-            track.isPaired && mode == PlaybackMode.VIDEO -> "ペア動画ファイル（動画内音声トラック）"
-            track.kind == TrackKind.VIDEO_LABELED && mode == PlaybackMode.VIDEO -> "曲ラベル動画（映像＋原音トラック）"
-            track.kind == TrackKind.VIDEO_LABELED -> "曲ラベル動画（音声トラック直接再生・無変換）"
-            else -> "ローカル音楽ファイル（原音素通し）"
-        }
+        val sourceKind = if (mode == PlaybackMode.VIDEO) "VIDEO" else "AUDIO"
         AudioDiagnosticsMonitor.updateActiveSource(
             title = track.title,
             mode = mode,

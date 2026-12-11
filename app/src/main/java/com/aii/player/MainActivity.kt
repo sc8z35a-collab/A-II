@@ -202,7 +202,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             selected = selectedTab == MainTab.VERIFY,
                             onClick = { viewModel.selectTab(MainTab.VERIFY) },
                             icon = { Icon(Icons.Rounded.Verified, contentDescription = null) },
-                            label = { Text("無劣化証明") }
+                            label = { Text("検証") }
                         )
                     }
                 }
@@ -268,7 +268,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             }
         }
 
-        // Full-screen NowPlaying overlay with instant [ Song | Video ] switching
         val activeTrack = currentTrack
         AnimatedVisibility(
             visible = isNowPlayingExpanded && activeTrack != null,
@@ -285,7 +284,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                     durationMs = durationMs,
                     repeatMode = repeatMode,
                     shuffleEnabled = shuffleEnabled,
-                    signalPath = signalPath,
                     onCollapse = { viewModel.setNowPlayingExpanded(false) },
                     onSwitchMode = viewModel::switchPlaybackMode,
                     onTogglePlayPause = { viewModel.coordinator.togglePlayPause() },
@@ -306,10 +304,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                         activeTrack.audioItem?.uriString?.let { audioUri ->
                             viewModel.updatePairOffset(audioUri, newOffset)
                         }
-                    },
-                    onOpenDiagnostics = {
-                        viewModel.setNowPlayingExpanded(false)
-                        viewModel.selectTab(MainTab.VERIFY)
                     }
                 )
             }

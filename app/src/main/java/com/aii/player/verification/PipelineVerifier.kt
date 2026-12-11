@@ -42,7 +42,7 @@ object PipelineVerifier {
         val vec48k = WavGenerator.generateMultiTone16BitStereo(sampleRateHz = 48_000, durationMs = 1000)
         val out48k = runThroughMedia3LosslessPipeline(vec48k.wavFileBytes)
         val metrics48k = PcmIntegrityAnalyzer.compare16BitLittleEndian(
-            testLabel = "Media3 WavExtractor + 0段AudioPipeline (48kHz / 動画・Android標準)",
+            testLabel = "48kHz / 16-bit / 2ch",
             sampleRateHz = vec48k.sampleRateHz,
             channelCount = vec48k.channelCount,
             referencePcm = vec48k.rawPcmBytes,
@@ -52,17 +52,16 @@ object PipelineVerifier {
         val vec44k = WavGenerator.generateMultiTone16BitStereo(sampleRateHz = 44_100, durationMs = 1000)
         val out44k = runThroughMedia3LosslessPipeline(vec44k.wavFileBytes)
         val metrics44k = PcmIntegrityAnalyzer.compare16BitLittleEndian(
-            testLabel = "Media3 WavExtractor + 0段AudioPipeline (44.1kHz / CD音楽標準)",
+            testLabel = "44.1kHz / 16-bit / 2ch",
             sampleRateHz = vec44k.sampleRateHz,
             channelCount = vec44k.channelCount,
             referencePcm = vec44k.rawPcmBytes,
             actualPcm = out44k
         )
 
-        // Negative control: alter 1 single sample by 1 LSB (1 / 32768) to prove detection sensitivity
         val altered1Lsb = PcmIntegrityAnalyzer.injectSingleLsbAlteration(out48k, sampleIndex = 1234)
         val negativeControl = PcmIntegrityAnalyzer.compare16BitLittleEndian(
-            testLabel = "陰性対照実験 (1サンプルのみ最小単位 +1 LSB 改変)",
+            testLabel = "+1 LSB Control",
             sampleRateHz = vec48k.sampleRateHz,
             channelCount = vec48k.channelCount,
             referencePcm = vec48k.rawPcmBytes,

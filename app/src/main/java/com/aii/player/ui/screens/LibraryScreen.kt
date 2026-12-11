@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,20 +91,13 @@ fun LibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(
-                    text = "A-II Player",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "${tracks.size}曲 • 無劣化素通しエンジン",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AccentCyan
-                )
-            }
+            Text(
+                text = "曲",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
             IconButton(onClick = onRefresh) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "ライブラリを再スキャン")
+                Icon(Icons.Rounded.Refresh, contentDescription = "更新")
             }
         }
 
@@ -114,7 +109,7 @@ fun LibraryScreen(
             value = searchQuery,
             onValueChange = onSearchChange,
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            placeholder = { Text("曲名・アーティスト・動画名で検索") },
+            placeholder = { Text("検索") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
@@ -132,31 +127,28 @@ fun LibraryScreen(
                 FilterChip(
                     selected = filter == LibraryFilter.ALL,
                     onClick = { onFilterChange(LibraryFilter.ALL) },
-                    label = { Text("すべて (${tracks.size})") }
+                    label = { Text("すべて") }
                 )
             }
             item {
-                val count = tracks.count { it.kind == TrackKind.PAIRED }
                 FilterChip(
                     selected = filter == LibraryFilter.PAIRED,
                     onClick = { onFilterChange(LibraryFilter.PAIRED) },
-                    label = { Text("曲+動画 ($count)") }
+                    label = { Text("曲+動画") }
                 )
             }
             item {
-                val count = tracks.count { it.kind == TrackKind.AUDIO_ONLY }
                 FilterChip(
                     selected = filter == LibraryFilter.AUDIO_ONLY,
                     onClick = { onFilterChange(LibraryFilter.AUDIO_ONLY) },
-                    label = { Text("音楽 ($count)") }
+                    label = { Text("音楽") }
                 )
             }
             item {
-                val count = tracks.count { it.kind == TrackKind.VIDEO_LABELED }
                 FilterChip(
                     selected = filter == LibraryFilter.VIDEO_LABELED,
                     onClick = { onFilterChange(LibraryFilter.VIDEO_LABELED) },
-                    label = { Text("動画曲 ($count)") }
+                    label = { Text("動画") }
                 )
             }
         }
@@ -165,16 +157,14 @@ fun LibraryScreen(
 
         if (!hasPermission) {
             EmptyStateBox(
-                title = "ストレージの音声・動画アクセスが必要です",
-                message = "ダウンロードした曲や動画を読み込むため、メディアアクセス権限を許可してください。",
-                actionLabel = "権限を許可する",
+                title = "権限が必要です",
+                actionLabel = "許可",
                 onAction = onRequestPermission
             )
         } else if (filteredTracks.isEmpty()) {
             EmptyStateBox(
-                title = "表示できる曲がありません",
-                message = "ダウンロード済みの音楽ファイルを追加するか、「動画」タブで曲にしたい動画にチェックを入れてください。",
-                actionLabel = "再スキャン",
+                title = "曲がありません",
+                actionLabel = "更新",
                 onAction = onRefresh
             )
         } else {
@@ -234,7 +224,7 @@ private fun LibraryTrackRow(
                     if (isCurrent) {
                         Icon(
                             imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = "再生中",
+                            contentDescription = null,
                             tint = AccentCyan,
                             modifier = Modifier
                                 .size(16.dp)
@@ -257,11 +247,16 @@ private fun LibraryTrackRow(
                 ) {
                     when (track.kind) {
                         TrackKind.PAIRED -> TrackBadge("曲+動画", AccentRose)
-                        TrackKind.VIDEO_LABELED -> TrackBadge("動画曲", AccentRose.copy(alpha = 0.85f))
+                        TrackKind.VIDEO_LABELED -> TrackBadge("動画", AccentRose.copy(alpha = 0.85f))
                         TrackKind.AUDIO_ONLY -> Unit
                     }
+                    val metaText = if (track.subtitle.isNotBlank()) {
+                        "${track.subtitle} • ${formatDurationMs(track.durationMs)}"
+                    } else {
+                        formatDurationMs(track.durationMs)
+                    }
                     Text(
-                        text = "${track.subtitle} • ${formatDurationMs(track.durationMs)}",
+                        text = metaText,
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                         maxLines = 1,
@@ -273,7 +268,7 @@ private fun LibraryTrackRow(
             IconButton(onClick = onLinkClick) {
                 Icon(
                     imageVector = if (track.isPaired) Icons.Rounded.Movie else Icons.Rounded.Link,
-                    contentDescription = "曲と動画をリンク設定",
+                    contentDescription = "リンク",
                     tint = if (track.isPaired) AccentRose else TextSecondary
                 )
             }
@@ -282,7 +277,7 @@ private fun LibraryTrackRow(
 }
 
 @Composable
-private fun TrackBadge(label: String, tint: androidx.compose.ui.graphics.Color) {
+private fun TrackBadge(label: String, tint: Color) {
     Surface(
         color = tint.copy(alpha = 0.20f),
         shape = RoundedCornerShape(6.dp)
@@ -300,7 +295,6 @@ private fun TrackBadge(label: String, tint: androidx.compose.ui.graphics.Color) 
 @Composable
 fun EmptyStateBox(
     title: String,
-    message: String,
     actionLabel: String,
     onAction: () -> Unit
 ) {
@@ -324,14 +318,8 @@ fun EmptyStateBox(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                )
                 Spacer(modifier = Modifier.height(14.dp))
-                androidx.compose.material3.Button(onClick = onAction) {
+                Button(onClick = onAction) {
                     Text(actionLabel)
                 }
             }
