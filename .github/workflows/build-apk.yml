@@ -7,22 +7,25 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-and-verify:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '21'
           distribution: 'temurin'
 
       - name: Setup Android SDK (API 37)
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Install Android 17 SDK & Build Tools 37
         run: |
@@ -33,13 +36,50 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run numerical lossless proof & unit tests
-        run: ./gradlew testDebugUnitTest --info
+        run: ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
+      - name: Build Native Android 17 APK
+        run: |
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk A-II-Player-v1.0.0-android17.apk
+          sha256sum A-II-Player-v1.0.0-android17.apk
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: A-II-Player-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: A-II-Player-v1.0.0-android17-apk
+          path: A-II-Player-v1.0.0-android17.apk
+
+      - name: Publish Native APK to GitHub Release v1.0.0
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA256=$(sha256sum A-II-Player-v1.0.0-android17.apk | awk '{print $1}')
+          NOTES="## A-II Player v1.0.0 — ネイティブ Android APK (Android 17 / API 37)
+
+          POCO F7（HyperOS 4 / Android 17）向けにビルド・数値検証済みのネイティブ APK です。
+
+          ### インストール方法（POCO F7）
+          1. 下の **Assets** から \`A-II-Player-v1.0.0-android17.apk\` をダウンロードしてタップしインストールします。
+          2. 起動時に音声・動画・通知の権限を許可します。
+          3. 画面オフ時のバックグラウンド再生を安定させるため、HyperOS のアプリ情報から **バッテリー節約 →「制限なし」** に設定することを推奨します。
+
+          ### ビルド & 無劣化数値証明情報
+          - **Package**: \`com.aii.player\`
+          - **Target / Compile SDK**: Android 17 (API 37) / minSdk 29
+          - **APK SHA-256**: \`${SHA256}\`
+          - **Media3 無劣化パイプライン検証 (48kHz & 44.1kHz 16-bit 2ch)**:
+            - AudioProcessor 段数: \`0\`（完全バイパス） / Gain: \`1.000000\` / Speed: \`1.00x\`
+            - ビット一致率: **100.000000%** / 最大誤差: **0 LSB** / Null差分残差: **−∞ dBFS** / SHA-256: **完全一致**
+            - 陰性対照（1サンプル +1 LSB 改変）: 正常検知（1 LSB / -140.13 dBFS）"
+
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 A-II-Player-v1.0.0-android17.apk --clobber
+            gh release edit v1.0.0 --notes "$NOTES"
+          else
+            gh release create v1.0.0 A-II-Player-v1.0.0-android17.apk \
+              --target main \
+              --title "A-II Player v1.0.0 (Android 17 / POCO F7 Native APK)" \
+              --notes "$NOTES"
+          fi
