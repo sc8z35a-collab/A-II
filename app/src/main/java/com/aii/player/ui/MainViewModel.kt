@@ -10,8 +10,10 @@ import com.aii.player.data.model.LibraryTrack
 import com.aii.player.data.model.MediaPair
 import com.aii.player.data.model.PipelineVerificationReport
 import com.aii.player.data.model.PlaybackMode
+import com.aii.player.data.model.TrackKind
 import com.aii.player.data.model.VideoItem
 import com.aii.player.playback.AudioDiagnosticsMonitor
+import com.aii.player.ui.components.FastThumbnailEngine
 import com.aii.player.verification.PipelineVerifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,15 +24,7 @@ import kotlinx.coroutines.withContext
 
 enum class MainTab {
     LIBRARY,
-    VIDEOS,
-    VERIFY
-}
-
-enum class LibraryFilter {
-    ALL,
-    PAIRED,
-    AUDIO_ONLY,
-    VIDEO_LABELED
+    VIDEOS
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -45,13 +39,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val pairs: StateFlow<List<MediaPair>> = repository.pairs
     val libraryTracks: StateFlow<List<LibraryTrack>> = repository.libraryTracks
     val isScanning: StateFlow<Boolean> = repository.isScanning
+    val searchHistory: StateFlow<List<String>> = repository.searchHistory
 
     val player = coordinator.player
     val currentTrack = coordinator.currentTrack
+    val previousTrack = coordinator.previousTrack
+    val nextTrack = coordinator.nextTrack
     val currentMode = coordinator.currentMode
     val isPlaying = coordinator.isPlaying
-    val currentPositionMs = coordinator.currentPositionMs
-    val durationMs = coordinator.durationMs
+    val playbackAnchor = coordinator.playbackAnchor
+    val videoAspectRatio = coordinator.videoAspectRatio
     val repeatMode = coordinator.repeatMode
     val shuffleEnabled = coordinator.shuffleEnabled
 
@@ -60,8 +57,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedTab = MutableStateFlow(MainTab.LIBRARY)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
 
-    private val _libraryFilter = MutableStateFlow(LibraryFilter.ALL)
-    val libraryFilter: StateFlow<LibraryFilter> = _libraryFilter.asStateFlow()
+    private val _isSettingsOpen = MutableStateFlow(false)
+    val isSettingsOpen: StateFlow<Boolean> = _isSettingsOpen.asStateFlow()
+
+    private val _isSearchOpen = MutableStateFlow(false)
+    val isSearchOpen: StateFlow<Boolean> = _isSearchOpen.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -78,6 +78,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         coordinator.connect()
         viewModelScope.launch {
+            repository.loadSearchHistory()
+        }
+        viewModelScope.launch {
             repository.libraryTracks.collect { updated ->
                 coordinator.syncUpdatedTracks(updated)
             }
@@ -86,17 +89,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: MainTab) {
         _selectedTab.value = tab
-        if (tab == MainTab.VERIFY) {
+    }
+
+    fun setSettingsOpen(open: Boolean) {
+        _isSettingsOpen.value = open
+        if (open) {
             AudioDiagnosticsMonitor.refreshSystemOutput(app)
+            if (_verificationReport.value == null && !_isVerifying.value) {
+                runLosslessSelfTest()
+            }
         }
     }
 
-    fun setLibraryFilter(filter: LibraryFilter) {
-        _libraryFilter.value = filter
+    fun setSearchOpen(open: Boolean) {
+        _isSearchOpen.value = open
+        if (!open) {
+            _searchQuery.value = ""
+        }
     }
 
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
+    }
+
+    fun commitSearchHistory(query: String) {
+        viewModelScope.launch {
+            repository.addSearchHistory(query)
+        }
+    }
+
+    fun removeSearchHistory(query: String) {
+        viewModelScope.launch {
+            repository.removeSearchHistory(query)
+        }
     }
 
     fun setNowPlayingExpanded(expanded: Boolean) {
@@ -107,6 +132,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.refreshAll()
             AudioDiagnosticsMonitor.refreshSystemOutput(app)
+            val targets = repository.libraryTracks.value.take(8).mapNotNull { track ->
+                track.thumbnailUri?.let { uri ->
+                    FastThumbnailEngine.PrefetchTarget(
+                        uriString = uri,
+                        albumId = track.thumbnailAlbumId,
+                        isVideo = track.isVideoThumbnail
+                    )
+                }
+            }
+            FastThumbnailEngine.prefetchListThumbnails(app, targets)
         }
     }
 
@@ -144,26 +179,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playVideoDirectly(video: VideoItem) {
-        // Ensure video is playable immediately even before checking it, opening in VIDEO mode
-        val existingTrackIndex = libraryTracks.value.indexOfFirst {
-            it.videoItem?.uriString == video.uriString
-        }
-        if (existingTrackIndex >= 0) {
-            coordinator.playQueue(libraryTracks.value, existingTrackIndex, PlaybackMode.VIDEO)
+        val allVideos = videoItems.value
+        val libraryByVideoUri = libraryTracks.value
+            .mapNotNull { t -> t.videoItem?.uriString?.let { it to t } }
+            .toMap()
+
+        val sourceVideos = if (allVideos.any { it.uriString == video.uriString }) {
+            allVideos
         } else {
-            val transientTrack = LibraryTrack(
-                trackId = "video:${video.uriString}",
-                title = video.title,
-                subtitle = video.relativePath.trimEnd('/').ifBlank { "ローカル動画" },
-                kind = com.aii.player.data.model.TrackKind.VIDEO_LABELED,
-                audioItem = null,
-                videoItem = video,
-                videoOffsetMs = 0L,
-                durationMs = video.durationMs,
-                dateAddedSec = video.dateAddedSec
-            )
-            coordinator.playQueue(listOf(transientTrack), 0, PlaybackMode.VIDEO)
+            listOf(video) + allVideos
         }
+        val videoQueue = sourceVideos.map { v ->
+            libraryByVideoUri[v.uriString] ?: LibraryTrack(
+                trackId = "video:${v.uriString}",
+                title = v.title,
+                subtitle = "",
+                kind = TrackKind.VIDEO_LABELED,
+                audioItem = null,
+                videoItem = v,
+                videoOffsetMs = 0L,
+                durationMs = v.durationMs,
+                dateAddedSec = v.dateAddedSec
+            )
+        }
+        val startIndex = sourceVideos.indexOfFirst { it.uriString == video.uriString }.coerceAtLeast(0)
+        coordinator.playQueue(
+            tracks = videoQueue,
+            startIndex = startIndex,
+            initialMode = PlaybackMode.VIDEO,
+            queueDefaultMode = PlaybackMode.VIDEO
+        )
         _isNowPlayingExpanded.value = true
     }
 

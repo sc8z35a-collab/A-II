@@ -5,33 +5,35 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val BgDark = Color(0xFF0B0D12)
-val SurfaceDark = Color(0xFF141822)
-val SurfaceVariantDark = Color(0xFF1E2433)
-val AccentCyan = Color(0xFF4CC9F0)
-val AccentRose = Color(0xFFF72585)
-val VerifiedTeal = Color(0xFF2EC4B6)
-val TextPrimary = Color(0xFFF2F5FA)
-val TextSecondary = Color(0xFF9BA6B8)
+// Consistent Blue + Pure OLED Black palette (minimizes AMOLED power draw on POCO F7)
+val BgDark = Color(0xFF000000)
+val SurfaceDark = Color(0xFF0A101A)
+val SurfaceVariantDark = Color(0xFF121C2B)
+val AccentCyan = Color(0xFF2F8BFF)       // Primary unified blue
+val AccentRose = Color(0xFF5CA4FF)       // Secondary lighter blue (unified blue palette)
+val VerifiedTeal = Color(0xFF2F8BFF)     // Unified blue verdict accent
+val FailMuted = Color(0xFF8C9BB0)
+val TextPrimary = Color(0xFFF2F6FC)
+val TextSecondary = Color(0xFF8D9CB2)
 
 private val AiiDarkColorScheme = darkColorScheme(
     primary = AccentCyan,
-    onPrimary = Color(0xFF05131A),
-    primaryContainer = Color(0xFF123244),
-    onPrimaryContainer = Color(0xFFD2F3FF),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF0F294A),
+    onPrimaryContainer = Color(0xFFD6E8FF),
     secondary = AccentRose,
-    onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFF45142C),
-    onSecondaryContainer = Color(0xFFFFD8E8),
-    tertiary = VerifiedTeal,
-    onTertiary = Color(0xFF04201E),
+    onSecondary = Color(0xFF04142B),
+    secondaryContainer = Color(0xFF132E52),
+    onSecondaryContainer = Color(0xFFDCEBFF),
+    tertiary = AccentCyan,
+    onTertiary = Color(0xFFFFFFFF),
     background = BgDark,
     onBackground = TextPrimary,
     surface = SurfaceDark,
     onSurface = TextPrimary,
     surfaceVariant = SurfaceVariantDark,
     onSurfaceVariant = TextSecondary,
-    outline = Color(0xFF2E374B)
+    outline = Color(0xFF20324D)
 )
 
 @Composable

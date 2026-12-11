@@ -1,7 +1,12 @@
 package com.aii.player.ui.screens
 
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,50 +15,69 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aii.player.data.model.AudioItem
 import com.aii.player.data.model.MediaPair
 import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.components.MediaThumbnail
-import com.aii.player.ui.components.formatDurationMs
 import com.aii.player.ui.theme.AccentCyan
 import com.aii.player.ui.theme.AccentRose
 import com.aii.player.ui.theme.SurfaceDark
+import com.aii.player.ui.theme.SurfaceVariantDark
 import com.aii.player.ui.theme.TextSecondary
 
+private val VideoRowShape = RoundedCornerShape(14.dp)
+private val AccentStripShape = RoundedCornerShape(999.dp)
+private val LabeledVideoRowColor = AccentCyan.copy(alpha = 0.14f)
+
+/**
+ * Video library screen without checkboxes: long-press any video row to toggle its
+ * "Song" registration with haptic feedback, pull down from the top to refresh.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VideosScreen(
     videos: List<VideoItem>,
     audios: List<AudioItem>,
     labeledVideoUris: Set<String>,
     pairs: List<MediaPair>,
+    isScanning: Boolean,
     hasPermission: Boolean,
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
+    nestedScrollConnection: NestedScrollConnection,
     onRefresh: () -> Unit,
     onRequestPermission: () -> Unit,
     onToggleSongLabel: (videoUri: String, checked: Boolean) -> Unit,
@@ -61,140 +85,193 @@ fun VideosScreen(
     onLinkVideoToAudio: (VideoItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var query by remember { mutableStateOf("") }
     val audioByUri = remember(audios) { audios.associateBy { it.uriString } }
     val pairByVideoUri = remember(pairs) { pairs.associateBy { it.videoUri } }
 
-    val filtered = remember(videos, query) {
-        if (query.isBlank()) videos
-        else videos.filter {
-            it.title.contains(query, ignoreCase = true) ||
-                it.displayName.contains(query, ignoreCase = true) ||
-                it.relativePath.contains(query, ignoreCase = true)
-        }
-    }
-
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+    if (!hasPermission) {
+        Box(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "動画",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "更新")
+            Button(
+                onClick = onRequestPermission,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentCyan,
+                    contentColor = Color.White
+                )
+            ) {
+                Text("許可")
             }
         }
+        return
+    }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            placeholder = { Text("検索") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        )
+    val pullRefreshState = rememberPullToRefreshState()
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        if (!hasPermission) {
-            EmptyStateBox(
-                title = "権限が必要です",
-                actionLabel = "許可",
-                onAction = onRequestPermission
+    PullToRefreshBox(
+        isRefreshing = isScanning,
+        onRefresh = onRefresh,
+        state = pullRefreshState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullRefreshState,
+                isRefreshing = isScanning,
+                containerColor = SurfaceVariantDark,
+                color = AccentCyan,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = topContentPadding)
             )
-        } else if (filtered.isEmpty()) {
-            EmptyStateBox(
-                title = "動画がありません",
-                actionLabel = "更新",
-                onAction = onRefresh
-            )
+        },
+        modifier = modifier
+            .fillMaxSize()
+            .nestedScroll(nestedScrollConnection)
+    ) {
+        if (videos.isEmpty()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding)
+            ) {
+                item(key = "empty_zero") {
+                    Box(
+                        modifier = Modifier.fillParentMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "0件",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                contentPadding = PaddingValues(
+                    start = 10.dp,
+                    end = 10.dp,
+                    top = topContentPadding + 2.dp,
+                    bottom = bottomContentPadding + 16.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                items(filtered, key = { it.uriString }) { video ->
+                items(
+                    items = videos,
+                    key = { it.uriString },
+                    contentType = { "video_row" }
+                ) { video ->
                     val pair = pairByVideoUri[video.uriString]
                     val pairedAudioTitle = pair?.let { audioByUri[it.audioUri]?.title }
-                    val isChecked = (video.uriString in labeledVideoUris) || (pair != null)
+                    val isRegistered = (video.uriString in labeledVideoUris) || (pair != null)
 
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onPlayVideo(video) },
-                        color = if (isChecked) AccentRose.copy(alpha = 0.11f) else SurfaceDark
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = isChecked,
-                                onCheckedChange = { checked ->
-                                    onToggleSongLabel(video.uriString, checked)
-                                },
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = AccentRose,
-                                    checkmarkColor = MaterialTheme.colorScheme.onSecondary
-                                )
-                            )
-                            MediaThumbnail(
-                                uriString = video.uriString,
-                                isVideo = true,
-                                size = 56.dp,
-                                cornerRadius = 10.dp
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = video.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = formatDurationMs(video.durationMs),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (pairedAudioTitle != null) {
-                                    Text(
-                                        text = pairedAudioTitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = AccentCyan,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            IconButton(onClick = { onLinkVideoToAudio(video) }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Link,
-                                    contentDescription = "リンク",
-                                    tint = if (pairedAudioTitle != null) AccentCyan else TextSecondary
-                                )
-                            }
-                        }
-                    }
+                    VideoRow(
+                        video = video,
+                        isRegistered = isRegistered,
+                        pairedAudioTitle = pairedAudioTitle,
+                        onLongPressToggle = {
+                            onToggleSongLabel(video.uriString, !isRegistered)
+                        },
+                        onPlay = { onPlayVideo(video) },
+                        onLink = { onLinkVideoToAudio(video) },
+                        modifier = Modifier.animateItem()
+                    )
                 }
-                item { Spacer(modifier = Modifier.height(80.dp)) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun VideoRow(
+    video: VideoItem,
+    isRegistered: Boolean,
+    pairedAudioTitle: String?,
+    onLongPressToggle: () -> Unit,
+    onPlay: () -> Unit,
+    onLink: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val bgColor by animateColorAsState(
+        targetValue = if (isRegistered) LabeledVideoRowColor else SurfaceDark,
+        animationSpec = tween(durationMillis = 150),
+        label = "videoRowBg"
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(VideoRowShape)
+            .background(bgColor)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPressToggle()
+                }
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(34.dp)
+                .clip(AccentStripShape)
+                .background(if (isRegistered) AccentCyan else Color.Transparent)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        MediaThumbnail(
+            uriString = video.uriString,
+            isVideo = true,
+            size = 52.dp,
+            cornerRadius = 10.dp
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = video.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isRegistered) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = video.durationText,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (pairedAudioTitle != null) {
+                Text(
+                    text = pairedAudioTitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AccentRose,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        IconButton(
+            onClick = onLink,
+            modifier = Modifier.size(36.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(if (pairedAudioTitle != null) AccentCyan.copy(alpha = 0.20f) else Color.Transparent),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    contentDescription = "リンク",
+                    tint = if (pairedAudioTitle != null) AccentCyan else TextSecondary,
+                    modifier = Modifier.size(19.dp)
+                )
             }
         }
     }

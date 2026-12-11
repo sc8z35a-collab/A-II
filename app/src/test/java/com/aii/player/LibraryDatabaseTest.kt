@@ -69,4 +69,31 @@ class LibraryDatabaseTest {
         db.deletePairByAudioUri(audio2)
         assertTrue(db.getAllPairs().isEmpty())
     }
+
+    @Test
+    fun searchHistory_capsAtTenNewestDeduplicatesAndDeletesIndividually() {
+        for (i in 1..12) {
+            db.addSearchHistory("query-$i", searchedAtMs = i * 1000L)
+        }
+        val capped = db.getSearchHistory()
+        assertEquals(10, capped.size)
+        assertEquals("query-12", capped.first())
+        assertEquals("query-3", capped.last())
+        assertFalse("query-1" in capped)
+        assertFalse("query-2" in capped)
+
+        // Re-inserting an older entry promotes it to index 0 without duplicating
+        db.addSearchHistory("query-5", searchedAtMs = 99_000L)
+        val promoted = db.getSearchHistory()
+        assertEquals(10, promoted.size)
+        assertEquals("query-5", promoted.first())
+        assertEquals(1, promoted.count { it == "query-5" })
+
+        // Individual deletion via X button
+        db.removeSearchHistory("query-5")
+        val afterDelete = db.getSearchHistory()
+        assertEquals(9, afterDelete.size)
+        assertFalse("query-5" in afterDelete)
+        assertEquals("query-12", afterDelete.first())
+    }
 }

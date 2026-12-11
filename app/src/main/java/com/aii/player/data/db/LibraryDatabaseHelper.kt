@@ -33,10 +33,24 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent()
         )
+        createSearchHistoryTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Schema v1 initial release
+        if (oldVersion < 2) {
+            createSearchHistoryTable(db)
+        }
+    }
+
+    private fun createSearchHistoryTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS search_history (
+                query TEXT PRIMARY KEY NOT NULL,
+                searched_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     fun getLabeledVideoUris(): Set<String> {
@@ -105,7 +119,6 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            // Maintain strict 1:1 pairing integrity
             db.delete(
                 "media_pairs",
                 "audio_uri = ? OR video_uri = ?",
@@ -124,7 +137,6 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
             }
             db.insertOrThrow("media_pairs", null, values)
 
-            // Also ensure the paired video is recorded as a music-related video
             val labelValues = ContentValues().apply {
                 put("video_uri", videoUri)
                 put("labeled_at", System.currentTimeMillis())
@@ -157,8 +169,63 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         writableDatabase.delete("media_pairs", "video_uri = ?", arrayOf(videoUri))
     }
 
+    // --- Search history (strictly capped at 10 newest entries) ---
+
+    fun getSearchHistory(): List<String> {
+        val result = ArrayList<String>(MAX_SEARCH_HISTORY)
+        readableDatabase.query(
+            "search_history",
+            arrayOf("query"),
+            null,
+            null,
+            null,
+            null,
+            "searched_at DESC",
+            MAX_SEARCH_HISTORY.toString()
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(cursor.getString(0))
+            }
+        }
+        return result
+    }
+
+    fun addSearchHistory(rawQuery: String, searchedAtMs: Long = System.currentTimeMillis()) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put("query", trimmed)
+                put("searched_at", searchedAtMs)
+            }
+            db.insertWithOnConflict("search_history", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+
+            // Keep only the 10 most recent entries
+            db.execSQL(
+                """
+                DELETE FROM search_history
+                WHERE query NOT IN (
+                    SELECT query FROM search_history
+                    ORDER BY searched_at DESC
+                    LIMIT $MAX_SEARCH_HISTORY
+                )
+                """.trimIndent()
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun removeSearchHistory(query: String) {
+        writableDatabase.delete("search_history", "query = ?", arrayOf(query))
+    }
+
     companion object {
         private const val DATABASE_NAME = "aii_player_library.db"
-        private const val DATABASE_VERSION = 1
+        private const val DATABASE_VERSION = 2
+        const val MAX_SEARCH_HISTORY = 10
     }
 }

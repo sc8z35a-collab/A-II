@@ -37,10 +37,14 @@ class LibraryRepository(context: Context) {
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
     suspend fun refreshAll() {
         _isScanning.value = true
         try {
             val (audios, videos, labels, pairList) = withContext(Dispatchers.IO) {
+                _searchHistory.value = dbHelper.getSearchHistory()
                 Quadruple(
                     scanner.scanAudioFiles(),
                     scanner.scanVideoFiles(),
@@ -58,13 +62,31 @@ class LibraryRepository(context: Context) {
         }
     }
 
+    suspend fun loadSearchHistory() {
+        _searchHistory.value = withContext(Dispatchers.IO) {
+            dbHelper.getSearchHistory()
+        }
+    }
+
+    suspend fun addSearchHistory(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        _searchHistory.value = withContext(Dispatchers.IO) {
+            dbHelper.addSearchHistory(trimmed)
+            dbHelper.getSearchHistory()
+        }
+    }
+
+    suspend fun removeSearchHistory(query: String) {
+        _searchHistory.value = withContext(Dispatchers.IO) {
+            dbHelper.removeSearchHistory(query)
+            dbHelper.getSearchHistory()
+        }
+    }
+
     suspend fun toggleVideoSongLabel(videoUri: String, labeled: Boolean) {
         withContext(Dispatchers.IO) {
             dbHelper.setVideoLabeled(videoUri, labeled)
-            if (!labeled) {
-                // If the user explicitly unchecks a paired video, also keep state consistent by unlinking?
-                // Keep explicit unpairing separate unless not paired; only label flag changes here.
-            }
             _labeledVideoUris.value = dbHelper.getLabeledVideoUris()
         }
         recomputeLibrary()

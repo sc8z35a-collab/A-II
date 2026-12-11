@@ -2,9 +2,11 @@ package com.aii.player.data.scanner
 
 import android.content.ContentUris
 import android.content.Context
+import android.os.Build
 import android.provider.MediaStore
 import com.aii.player.data.model.AudioItem
 import com.aii.player.data.model.VideoItem
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -13,9 +15,10 @@ class MediaStoreScanner(private val context: Context) {
     suspend fun scanAudioFiles(): List<AudioItem> = withContext(Dispatchers.IO) {
         val items = ArrayList<AudioItem>()
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(
+        val projectionList = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.DURATION,
@@ -28,9 +31,13 @@ class MediaStoreScanner(private val context: Context) {
             MediaStore.Audio.Media.IS_NOTIFICATION,
             MediaStore.Audio.Media.IS_RINGTONE
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            projectionList += MediaStore.Audio.Media.IS_RECORDING
+        }
+        val projection = projectionList.toTypedArray()
 
-        // Include downloaded tracks even if IS_MUSIC metadata flag is absent,
-        // while filtering out system ringtones, alarms, and notifications.
+        // Include downloaded music even if IS_MUSIC metadata flag is absent,
+        // while excluding system tones and all voice/call recording files.
         val selection = "${MediaStore.Audio.Media.DURATION} >= ? AND ${MediaStore.Audio.Media.SIZE} > 0"
         val selectionArgs = arrayOf("1000")
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
@@ -45,6 +52,7 @@ class MediaStoreScanner(private val context: Context) {
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val displayNameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
                 val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                 val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                 val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
@@ -56,6 +64,11 @@ class MediaStoreScanner(private val context: Context) {
                 val alarmCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_ALARM)
                 val notifCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_NOTIFICATION)
                 val ringCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_RINGTONE)
+                val recordingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    cursor.getColumnIndex(MediaStore.Audio.Media.IS_RECORDING)
+                } else {
+                    -1
+                }
 
                 while (cursor.moveToNext()) {
                     val isSystemTone =
@@ -63,6 +76,16 @@ class MediaStoreScanner(private val context: Context) {
                             cursor.getInt(notifCol) != 0 ||
                             cursor.getInt(ringCol) != 0
                     if (isSystemTone) continue
+
+                    val isRecordingFlag = if (recordingCol >= 0) cursor.getInt(recordingCol) else 0
+                    val relativePath = cursor.getString(pathCol).orEmpty()
+                    val displayName = cursor.getString(displayNameCol).orEmpty()
+                    val rawTitle = cursor.getString(titleCol).orEmpty()
+                    val mimeType = cursor.getString(mimeCol).orEmpty()
+
+                    if (isRecordingAudio(isRecordingFlag, relativePath, displayName, rawTitle, mimeType)) {
+                        continue
+                    }
 
                     val id = cursor.getLong(idCol)
                     val contentUri = ContentUris.withAppendedId(collection, id)
@@ -74,15 +97,15 @@ class MediaStoreScanner(private val context: Context) {
                     items += AudioItem(
                         id = id,
                         uriString = contentUri.toString(),
-                        title = cursor.getString(titleCol).orEmpty().ifBlank { "無題の曲 #$id" },
+                        title = rawTitle.ifBlank { displayName.substringBeforeLast('.') }.ifBlank { "無題の曲 #$id" },
                         artist = artist,
                         album = album,
                         durationMs = cursor.getLong(durationCol),
-                        mimeType = cursor.getString(mimeCol).orEmpty(),
+                        mimeType = mimeType,
                         sizeBytes = cursor.getLong(sizeCol),
                         dateAddedSec = cursor.getLong(dateCol),
                         albumId = cursor.getLong(albumIdCol),
-                        relativePath = cursor.getString(pathCol).orEmpty()
+                        relativePath = relativePath
                     )
                 }
             }
@@ -155,5 +178,116 @@ class MediaStoreScanner(private val context: Context) {
             }
         }
         items
+    }
+
+    companion object {
+        private val RECORDING_PATH_SEGMENTS = setOf(
+            "recordings",
+            "recording",
+            "record",
+            "sound_recorder",
+            "soundrecorder",
+            "sound recorder",
+            "voice_recorder",
+            "voicerecorder",
+            "voice recorder",
+            "voice_memos",
+            "voice memos",
+            "voicememos",
+            "call_rec",
+            "callrec",
+            "callrecord",
+            "call_record",
+            "callrecordings",
+            "call_recordings",
+            "call recordings",
+            "audiorecorder",
+            "audio_recorder",
+            "easyvoicerecorder",
+            "録音",
+            "通話録音",
+            "ボイスレコーダー",
+            "ボイスメモ"
+        )
+
+        private val VOICE_ONLY_MIMES = setOf(
+            "audio/amr",
+            "audio/amr-wb",
+            "audio/3gpp",
+            "audio/3gpp2",
+            "audio/qcelp"
+        )
+
+        private val VOICE_ONLY_EXTENSIONS = setOf(
+            ".amr",
+            ".awb",
+            ".3gp",
+            ".3gpp",
+            ".3ga",
+            ".qcp"
+        )
+
+        private val RECORDING_NAME_PREFIXES = listOf(
+            "call@",
+            "call_rec",
+            "callrec_",
+            "voice_",
+            "voice ",
+            "rec_",
+            "recording_",
+            "recording ",
+            "録音",
+            "通話録音",
+            "新規録音",
+            "ボイスメモ"
+        )
+
+        /**
+         * Returns true if an audio entry represents a voice memo, HyperOS Sound Recorder file,
+         * or call recording rather than music.
+         */
+        fun isRecordingAudio(
+            isRecordingFlag: Int,
+            relativePath: String,
+            displayName: String,
+            title: String,
+            mimeType: String
+        ): Boolean {
+            if (isRecordingFlag != 0) return true
+
+            val normMime = mimeType.trim().lowercase(Locale.ROOT)
+            if (normMime in VOICE_ONLY_MIMES) return true
+
+            val normName = displayName.trim().lowercase(Locale.ROOT)
+            if (VOICE_ONLY_EXTENSIONS.any { normName.endsWith(it) }) return true
+
+            val pathSegments = relativePath
+                .replace('\\', '/')
+                .split('/')
+                .map { it.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+
+            if (pathSegments.any { seg ->
+                    seg in RECORDING_PATH_SEGMENTS ||
+                        seg.contains("sound_recorder") ||
+                        seg.contains("call_rec") ||
+                        seg.contains("callrecord") ||
+                        seg.contains("voicerecord") ||
+                        seg.contains("録音")
+                }
+            ) {
+                return true
+            }
+
+            val normTitle = title.trim().lowercase(Locale.ROOT)
+            if (RECORDING_NAME_PREFIXES.any { prefix ->
+                    normName.startsWith(prefix) || normTitle.startsWith(prefix)
+                }
+            ) {
+                return true
+            }
+
+            return false
+        }
     }
 }

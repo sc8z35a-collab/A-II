@@ -1,8 +1,13 @@
 package com.aii.player.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,251 +16,200 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Verified
-import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aii.player.data.model.AudioSignalPathState
-import com.aii.player.data.model.PcmComparisonMetrics
 import com.aii.player.data.model.PipelineVerificationReport
 import com.aii.player.ui.theme.AccentCyan
-import com.aii.player.ui.theme.AccentRose
 import com.aii.player.ui.theme.BgDark
+import com.aii.player.ui.theme.FailMuted
 import com.aii.player.ui.theme.SurfaceDark
-import com.aii.player.ui.theme.SurfaceVariantDark
-import com.aii.player.ui.theme.TextSecondary
 import com.aii.player.ui.theme.VerifiedTeal
 
+@Immutable
+private data class VerificationItemRow(
+    val id: String,
+    val name: String,
+    val passed: Boolean?
+)
+
+private val VerifyRowShape = RoundedCornerShape(14.dp)
+private val VerifyBadgeShape = RoundedCornerShape(999.dp)
+
+/**
+ * Settings overlay hosting strictly verification item names and 合格/不合格 verdicts.
+ */
 @Composable
 fun VerificationScreen(
     signalPath: AudioSignalPathState,
     report: PipelineVerificationReport?,
     isVerifying: Boolean,
     onRunSelfTest: () -> Unit,
+    onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
+    val rows = remember(signalPath.isStrictPassthroughValid, report) {
+        val r48 = report?.results?.getOrNull(0)?.isBitExact
+        val r44 = report?.results?.getOrNull(1)?.isBitExact
+        val neg = report?.negativeControlDetectedAlteration
+        listOf(
+            VerificationItemRow("passthrough", "パススルー", signalPath.isStrictPassthroughValid),
+            VerificationItemRow("pcm48k", "48kHz 無劣化", r48),
+            VerificationItemRow("pcm44k", "44.1kHz 無劣化", r44),
+            VerificationItemRow("control", "改変検知", neg)
+        )
+    }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(BgDark)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        item {
-            Text(
-                text = "検証",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        item {
-            val valid = signalPath.isStrictPassthroughValid
-            Surface(
-                color = if (valid) VerifiedTeal.copy(alpha = 0.16f) else AccentRose.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (valid) Icons.Rounded.Verified else Icons.Rounded.Warning,
-                        contentDescription = null,
-                        tint = if (valid) VerifiedTeal else AccentRose,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = if (valid) "PASS" else "FAIL",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (valid) VerifiedTeal else AccentRose
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "DSP:${signalPath.audioProcessorCount}  Gain:${String.format("%.4f", signalPath.playerVolumeGain)}  Speed:${String.format("%.2fx", signalPath.playbackSpeed)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontFamily = FontFamily.Monospace
-                    )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "戻る")
                 }
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "設定",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
             }
-        }
-
-        item {
-            Surface(
-                color = SurfaceDark,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    MetricRow("Decoder", signalPath.decoderName)
-                    MetricRow("MIME", signalPath.inputMimeType)
-                    MetricRow(
-                        "Input",
-                        if (signalPath.inputSampleRateHz > 0) {
-                            "${signalPath.inputSampleRateHz} Hz / ${signalPath.inputChannelCount}ch"
-                        } else {
-                            "-"
-                        }
-                    )
-                    MetricRow(
-                        "AudioTrack",
-                        if (signalPath.audioTrackSampleRateHz > 0) {
-                            "${signalPath.audioTrackSampleRateHz} Hz / ${signalPath.audioTrackEncoding}"
-                        } else {
-                            "-"
-                        }
-                    )
-                    MetricRow("Session", if (signalPath.audioSessionId != 0) "${signalPath.audioSessionId}" else "-")
-                    MetricRow("Device", signalPath.outputDeviceName)
-                    MetricRow(
-                        "OS Rate",
-                        if (signalPath.systemOutputSampleRateHz > 0) "${signalPath.systemOutputSampleRateHz} Hz" else "-"
-                    )
-                }
-            }
-        }
-
-        item {
-            Button(
+            IconButton(
                 onClick = onRunSelfTest,
-                enabled = !isVerifying,
-                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = BgDark),
-                modifier = Modifier.fillMaxWidth()
+                enabled = !isVerifying
             ) {
                 if (isVerifying) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = BgDark
+                        color = AccentCyan
                     )
                 } else {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("検証実行", fontWeight = FontWeight.Bold)
+                    Icon(Icons.Rounded.Refresh, contentDescription = "再検証")
                 }
             }
         }
 
-        if (report != null) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    report.results.forEach { metric ->
-                        VerificationMetricCard(metric = metric, isNegativeControl = false)
-                    }
-                    VerificationMetricCard(
-                        metric = report.negativeControlResult,
-                        isNegativeControl = true
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(
+                items = rows,
+                key = { it.id },
+                contentType = { "verify_item" }
+            ) { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(VerifyRowShape)
+                        .background(SurfaceDark)
+                        .padding(horizontal = 16.dp, vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
                     )
-                    OutlinedButton(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("A-II", report.toPlainTextReport()))
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("コピー")
-                    }
+                    VerdictBadge(passed = item.passed, isRunning = isVerifying && item.passed == null)
                 }
             }
+            item(key = "bottom_spacer") {
+                Spacer(modifier = Modifier.height(24.dp))
+            }
         }
-
-        item { Spacer(modifier = Modifier.height(84.dp)) }
     }
 }
 
 @Composable
-private fun VerificationMetricCard(
-    metric: PcmComparisonMetrics,
-    isNegativeControl: Boolean
+private fun VerdictBadge(
+    passed: Boolean?,
+    isRunning: Boolean
 ) {
-    val passed = if (isNegativeControl) {
-        !metric.isBitExact && metric.maxAbsErrorLsb == 1
-    } else {
-        metric.isBitExact
-    }
-    val statusColor = if (passed) VerifiedTeal else AccentRose
-
-    Surface(
-        color = SurfaceVariantDark,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+    AnimatedContent(
+        targetState = passed,
+        transitionSpec = {
+            (fadeIn() + scaleIn(
+                initialScale = 0.85f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
+            )) togetherWith fadeOut()
+        },
+        label = "verdictBadge"
+    ) { state ->
+        when {
+            state == true -> {
                 Text(
-                    text = metric.testLabel,
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "合格",
+                    color = VerifiedTeal,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = if (passed) "PASS" else "FAIL",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = statusColor
+                    modifier = Modifier
+                        .clip(VerifyBadgeShape)
+                        .background(VerifiedTeal.copy(alpha = 0.16f))
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            MetricRow("Bit Match", String.format("%.6f%%", metric.bitMatchPercent))
-            MetricRow("Max Error", "${metric.maxAbsErrorLsb} LSB")
-            MetricRow("Null", metric.formattedNullResidual())
-            MetricRow("Pearson r", String.format("%.9f", metric.pearsonCorrelation))
-            MetricRow("SHA-256", if (metric.sha256Matched) "MATCH" else "DIFF")
+            state == false -> {
+                Text(
+                    text = "不合格",
+                    color = FailMuted,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(VerifyBadgeShape)
+                        .background(FailMuted.copy(alpha = 0.18f))
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+            isRunning -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = AccentCyan
+                )
+            }
+            else -> {
+                Text(
+                    text = "-",
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
         }
-    }
-}
-
-@Composable
-private fun MetricRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
-            modifier = Modifier.weight(0.35f)
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = FontFamily.Monospace,
-            color = Color.White,
-            modifier = Modifier.weight(0.65f)
-        )
     }
 }
