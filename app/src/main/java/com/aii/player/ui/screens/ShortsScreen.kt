@@ -84,7 +84,7 @@ import com.aii.player.playback.FrameCaptureRequest
 import com.aii.player.playback.PlaybackAnchor
 import com.aii.player.playback.ShortsPlayerPool
 import com.aii.player.ui.components.MediaQualityBadgeRow
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextSecondary
@@ -104,7 +104,7 @@ private const val MAX_SHORT_VIDEO_ZOOM = 10f
  * - Switches active playback immediately on pager targetPage (never waits for settledPage)
  * - ZERO thumbnail flash, ZERO play-icon flash on scroll, ZERO stale paused-frame bleed
  * - Full 1.0x - 10.0x pinch-to-zoom, pan while zoomed, and double-tap 1x<->2x toggle
- * - Left-side instant background 100% lossless PNG frame capture (including active zoom/pan crop)
+ * - Left-side instant background lossless PNG frame capture (8-bit ARGB_8888 PNG, including active zoom/pan crop)
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -137,7 +137,7 @@ fun ShortsScreen(
             Button(
                 onClick = onRequestPermission,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentCyan,
+                    containerColor = AccentBlue,
                     contentColor = Color.White
                 )
             ) {
@@ -476,12 +476,12 @@ fun ShortsScreen(
                         }
 
                         val randomTint by animateColorAsState(
-                            targetValue = if (isRandomMode) AccentCyan else Color.White,
+                            targetValue = if (isRandomMode) AccentBlue else Color.White,
                             animationSpec = tween(140),
                             label = "shortRandomTint"
                         )
                         val randomBg by animateColorAsState(
-                            targetValue = if (isRandomMode) AccentCyan.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.48f),
+                            targetValue = if (isRandomMode) AccentBlue.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.48f),
                             animationSpec = tween(140),
                             label = "shortRandomBg"
                         )
@@ -492,7 +492,7 @@ fun ShortsScreen(
                                 .background(randomBg)
                                 .border(
                                     0.75.dp,
-                                    if (isRandomMode) AccentCyan else Color.White.copy(alpha = 0.22f),
+                                    if (isRandomMode) AccentBlue else Color.White.copy(alpha = 0.22f),
                                     CircleShape
                                 )
                                 .clickable(onClick = onToggleRandomMode),
@@ -517,7 +517,7 @@ fun ShortsScreen(
                     ) {
                         if (isTargetPage) {
                             val captureBg by animateColorAsState(
-                                targetValue = if (capturePulse) AccentCyan.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.48f),
+                                targetValue = if (capturePulse) AccentBlue.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.48f),
                                 animationSpec = tween(120),
                                 label = "shortCaptureBg"
                             )
@@ -528,7 +528,7 @@ fun ShortsScreen(
                                     .background(captureBg)
                                     .border(
                                         0.75.dp,
-                                        if (capturePulse) AccentCyan else Color.White.copy(alpha = 0.22f),
+                                        if (capturePulse) AccentBlue else Color.White.copy(alpha = 0.22f),
                                         CircleShape
                                     )
                                     .clickable {
@@ -555,7 +555,7 @@ fun ShortsScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.PhotoCamera,
                                     contentDescription = "フレーム抽出",
-                                    tint = if (capturePulse) AccentCyan else Color.White,
+                                    tint = if (capturePulse) AccentBlue else Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }

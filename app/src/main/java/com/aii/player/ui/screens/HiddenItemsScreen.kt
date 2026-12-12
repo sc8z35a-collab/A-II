@@ -68,7 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.aii.player.data.model.AudioItem
 import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.components.MediaThumbnail
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceDark
@@ -122,7 +122,7 @@ object HiddenRangeSelector {
 
 /**
  * Pure OLED black App-Local Hidden Manager:
- * - Tap OR long-press + drag-scroll (with 120FPS edge auto-scroll) to batch range-select videos/songs
+ * - Tap OR long-press + drag-scroll (with frame-synced edge auto-scroll) to batch range-select videos/songs
  * - View & directly play/watch hidden videos and songs inside the "非表示中" tab
  * - Bulk-select hidden items (via tap or long-press drag range) to unhide ("再表示")
  */
@@ -244,7 +244,7 @@ fun HiddenItemsScreen(
                         },
                         shape = HiddenChipShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentCyan,
+                            containerColor = AccentBlue,
                             contentColor = Color.White
                         ),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -274,7 +274,7 @@ fun HiddenItemsScreen(
             HiddenFilterChip(
                 label = "非表示中 ($totalHiddenCount)",
                 selected = activeTab == HiddenManagerTab.HIDDEN_LIST,
-                activeColor = AccentCyan,
+                activeColor = AccentBlue,
                 onClick = { activeTab = HiddenManagerTab.HIDDEN_LIST }
             )
             HiddenFilterChip(
@@ -327,7 +327,6 @@ fun HiddenItemsScreen(
                                 subtitle = meta,
                                 badge = "動画",
                                 uriString = video.uriString,
-                                albumId = null,
                                 isVideo = true,
                                 showThumb = showVideoThumbnails,
                                 checked = checked,
@@ -358,7 +357,6 @@ fun HiddenItemsScreen(
                                 subtitle = meta,
                                 badge = "曲",
                                 uriString = audio.uriString,
-                                albumId = audio.albumId,
                                 isVideo = false,
                                 showThumb = true,
                                 checked = checked,
@@ -414,7 +412,6 @@ fun HiddenItemsScreen(
                                 subtitle = meta,
                                 badge = null,
                                 uriString = video.uriString,
-                                albumId = null,
                                 isVideo = true,
                                 showThumb = showVideoThumbnails,
                                 checked = checked,
@@ -464,7 +461,6 @@ fun HiddenItemsScreen(
                                 subtitle = meta,
                                 badge = null,
                                 uriString = audio.uriString,
-                                albumId = audio.albumId,
                                 isVideo = false,
                                 showThumb = true,
                                 checked = checked,
@@ -496,7 +492,7 @@ private fun EmptyHiddenPlaceholder() {
 
 /**
  * LazyColumn supporting Google Photos-style long-press + vertical drag range selection with
- * silky 120FPS edge auto-scrolling, while preserving normal tap & normal finger scrolling.
+ * frame-synced edge auto-scrolling, while preserving normal tap & normal finger scrolling.
  */
 @Composable
 private fun RangeSelectableHiddenList(
@@ -526,7 +522,7 @@ private fun RangeSelectableHiddenList(
     val edgeZonePx = with(density) { 80.dp.toPx() }
     val maxScrollPxPerSec = with(density) { 1_150.dp.toPx() }
 
-    // 120FPS edge auto-scroll loop while finger is held near top or bottom edge during range drag
+    // Frame-synced edge auto-scroll loop while finger is held near top or bottom edge during range drag
     LaunchedEffect(isRangeDragging, tabKey) {
         if (!isRangeDragging) return@LaunchedEffect
         var lastFrameMs = withFrameMillis { it }
@@ -743,7 +739,6 @@ private fun HiddenSelectableRow(
     subtitle: String,
     badge: String?,
     uriString: String,
-    albumId: Long?,
     isVideo: Boolean,
     showThumb: Boolean,
     checked: Boolean,
@@ -771,7 +766,6 @@ private fun HiddenSelectableRow(
         if (showThumb) {
             MediaThumbnail(
                 uriString = uriString,
-                albumId = albumId,
                 isVideo = isVideo,
                 size = 46.dp,
                 cornerRadius = 8.dp
@@ -824,7 +818,7 @@ private fun HiddenSelectableRow(
             Icon(
                 imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                 contentDescription = null,
-                tint = if (checked) AccentCyan else TextSecondary,
+                tint = if (checked) AccentBlue else TextSecondary,
                 modifier = Modifier.size(22.dp)
             )
         }

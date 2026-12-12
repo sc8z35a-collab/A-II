@@ -20,7 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * Continuous 120FPS scroll-driven visibility controller for the top search bar and bottom tab bar:
+ * Continuous frame-synced scroll-driven visibility controller for the top search bar and bottom tab bar:
  * - Scrolling DOWN the list (consumed.y < 0, viewing lower items):
  *     smoothly hides the top bar (0f -> 1f) and reveals the bottom bar (-> 0f).
  * - Scrolling UP the list (consumed.y > 0, returning toward top):

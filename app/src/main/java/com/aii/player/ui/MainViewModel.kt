@@ -9,8 +9,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aii.player.AiiApplication
 import com.aii.player.data.model.AudioItem
+import com.aii.player.data.model.AudioSignalPathState
 import com.aii.player.data.model.LibraryTrack
 import com.aii.player.data.model.MediaPair
+import com.aii.player.data.model.PipelineVerificationReport
 import com.aii.player.data.model.PlaybackMode
 import com.aii.player.data.model.ShortVideoClassifier
 import com.aii.player.data.model.SmartShuffleEngine
@@ -21,6 +23,8 @@ import com.aii.player.playback.FrameCaptureRequest
 import com.aii.player.playback.LosslessFrameExtractor
 import com.aii.player.playback.ShortsPlayerPool
 import com.aii.player.ui.components.FastThumbnailEngine
+import com.aii.player.verification.PipelineVerifier
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -31,6 +35,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Primary navigation tabs:
@@ -93,6 +98,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val repeatMode = coordinator.repeatMode
     val shuffleEnabled = coordinator.shuffleEnabled
 
+    val audioSignalPath: StateFlow<AudioSignalPathState> = AudioDiagnosticsMonitor.signalPath
+    private val _verificationReport = MutableStateFlow<PipelineVerificationReport?>(null)
+    val verificationReport: StateFlow<PipelineVerificationReport?> = _verificationReport.asStateFlow()
+    private val _isRunningVerification = MutableStateFlow(false)
+    val isRunningVerification: StateFlow<Boolean> = _isRunningVerification.asStateFlow()
+
     val isShortsPlaying: StateFlow<Boolean> = shortsPool.isActivePlaying
     val shortsVideoAspectRatio: StateFlow<Float> = shortsPool.activeAspectRatio
 
@@ -111,7 +122,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _shuffledVideos = MutableStateFlow<List<VideoItem>>(emptyList())
     val shuffledVideos: StateFlow<List<VideoItem>> = _shuffledVideos.asStateFlow()
 
-    // Vertical Short video feed state + persisted resume memory
     private val _shortFeedVideos = MutableStateFlow<List<VideoItem>>(emptyList())
     val shortFeedVideos: StateFlow<List<VideoItem>> = _shortFeedVideos.asStateFlow()
 
@@ -136,7 +146,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var mediaObserverDebounceJob: Job? = null
     private var mediaObserverRegistered: Boolean = false
 
-    // 36-item dense grid view ("一覧") is the default layout
     private val _isDenseGridMode = MutableStateFlow(true)
     val isDenseGridMode: StateFlow<Boolean> = _isDenseGridMode.asStateFlow()
 
@@ -184,14 +193,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.loadSearchHistory()
         }
         viewModelScope.launch {
-            combine(repository.libraryTracks, repository.deviceMediaSnapshot) { tracks, snapshot ->
-                tracks to snapshot
-            }.collect { (updated, snapshot) ->
+            combine(
+                repository.libraryTracks,
+                repository.deviceMediaSnapshot,
+                repository.hiddenUris
+            ) { tracks, snapshot, hidden ->
+                Triple(tracks, snapshot, hidden)
+            }.collect { (updated, snapshot, hidden) ->
                 coordinator.syncMediaLibrary(
                     updatedTracks = updated,
                     existingAudioUris = snapshot.existingAudioUris,
                     existingVideoUris = snapshot.existingVideoUris,
-                    purgedUris = snapshot.recentlyPurgedUris
+                    purgedUris = snapshot.recentlyPurgedUris,
+                    hiddenUris = hidden
                 )
                 if (snapshot.recentlyPurgedUris.isNotEmpty()) {
                     snapshot.recentlyPurgedUris.forEach { shortPositionsByUri.remove(it) }
@@ -272,13 +286,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Navigation controller:
-     * - MEDIA: tapping while active toggles Songs <-> Videos
-     * - SHORTS: enters fullscreen zero-delay Short feed (bottom bar hidden); single Back returns to previous tab
-     * - SHUFFLE: tapping while active reshuffles current media kind
-     * - FAVORITES: toggled via the top-bar Heart button left of the Hide icon
-     */
+    fun runManualPipelineVerification() {
+        if (_isRunningVerification.value) return
+        viewModelScope.launch {
+            _isRunningVerification.value = true
+            try {
+                AudioDiagnosticsMonitor.refreshSystemOutput(app)
+                val report = withContext(Dispatchers.Default) {
+                    PipelineVerifier.runFullVerificationSuite(app)
+                }
+                _verificationReport.value = report
+            } finally {
+                _isRunningVerification.value = false
+            }
+        }
+    }
+
     fun selectTab(tab: MainTab) {
         val previousTab = _selectedTab.value
         if (previousTab == MainTab.SHORTS && tab != MainTab.SHORTS) {
@@ -358,7 +381,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shortsPool.syncWindow(
             videos = feed,
             activeIndex = targetIndex,
-            initialStartPositionMs = resumeMs,
+            initialStartPositionMs = resumeMs.takeIf { it > 0L },
             resetUserPaused = true
         )
         viewModelScope.launch {
@@ -372,7 +395,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Zero-delay Short transition called immediately when pagerState.targetPage changes.
+     * Short page transition called when pagerState.targetPage changes.
+     * Saves outgoing Short position and restores saved position for the incoming Short.
      */
     fun onShortTargetPageChanged(targetIndex: Int) {
         if (_selectedTab.value != MainTab.SHORTS) return
@@ -396,7 +420,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shortsPool.syncWindow(
                 videos = feed,
                 activeIndex = targetIndex,
-                initialStartPositionMs = null,
+                initialStartPositionMs = resumeMs.takeIf { it > 0L },
                 resetUserPaused = true
             )
             viewModelScope.launch {
@@ -413,6 +437,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         shortsPool.seekTo(positionMs)
     }
 
+    fun stepShortPage(delta: Int) {
+        val feed = _shortFeedVideos.value
+        if (feed.size <= 1) return
+        val currentIdx = _activeShortUri.value
+            ?.let { uri -> feed.indexOfFirst { it.uriString == uri } }
+            ?.takeIf { it >= 0 }
+            ?: 0
+        val nextIdx = (currentIdx + delta).coerceIn(0, feed.lastIndex)
+        if (nextIdx == currentIdx) return
+        onShortTargetPageChanged(nextIdx)
+        _shortJumpNonce.value = _shortJumpNonce.value + 1
+    }
+
     fun toggleShortRandomMode() {
         saveCurrentShortProgress()
         val nextRandom = !_isShortRandomMode.value
@@ -426,7 +463,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (nextRandom) {
-            // Bias Short videos unwatched for >= 2 days to surface near the top with high probability
             val weightedRandom = SmartShuffleEngine.shuffleWeighted(
                 items = allShorts,
                 lastPlayedByKey = repository.playHistory.value
@@ -441,7 +477,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 shortsPool.syncWindow(
                     videos = weightedRandom,
                     activeIndex = 0,
-                    initialStartPositionMs = resumeMs,
+                    initialStartPositionMs = resumeMs.takeIf { it > 0L },
                     resetUserPaused = true
                 )
             }
@@ -646,6 +682,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSettingsOpen(open: Boolean) {
         _isSettingsOpen.value = open
+        if (open) {
+            AudioDiagnosticsMonitor.refreshSystemOutput(app)
+        }
     }
 
     fun setSearchOpen(open: Boolean) {
@@ -675,15 +714,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isNowPlayingExpanded.value = expanded
     }
 
-    /**
-     * Extracts a 100% lossless native-resolution PNG frame (cropped to the exact zoom/pan viewport)
-     * strictly in the background with zero UI or video playback stutter.
-     */
     fun captureVideoFrame(request: FrameCaptureRequest) {
         viewModelScope.launch {
             val result = LosslessFrameExtractor.extractAndSavePng(app, request)
             if (result.success) {
-                _captureFeedback.tryEmit("PNG保存 (${result.width}×${result.height})")
+                val suffix = if (result.usedKeyframeFallback) " / キーフレーム補正" else ""
+                _captureFeedback.tryEmit("PNG保存 (${result.width}×${result.height}$suffix)")
             } else {
                 _captureFeedback.tryEmit(result.errorMessage ?: "抽出失敗")
             }
@@ -701,7 +737,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 track.thumbnailUri?.let { uri ->
                     FastThumbnailEngine.PrefetchTarget(
                         uriString = uri,
-                        albumId = track.thumbnailAlbumId,
                         isVideo = track.isVideoThumbnail,
                         fallbackUriString = if (!track.isVideoThumbnail) track.videoItem?.uriString else null
                     )
@@ -725,6 +760,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             repository.linkAudioAndVideo(audioUri, videoUri, videoOffsetMs, customTitle)
+        }
+    }
+
+    fun updatePairOffset(audioUri: String, videoOffsetMs: Long) {
+        viewModelScope.launch {
+            repository.updatePairOffset(audioUri, videoOffsetMs)
         }
     }
 
@@ -789,7 +830,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playVideoDirectly(video: VideoItem) {
-        // Match the displayed order in VideosScreen: horizontal/standard videos top, Shorts grouped below
         val orderedVideos = ShortVideoClassifier.orderLandscapeFirst(videoItems.value)
         val sourceVideos = if (orderedVideos.any { it.uriString == video.uriString }) {
             orderedVideos

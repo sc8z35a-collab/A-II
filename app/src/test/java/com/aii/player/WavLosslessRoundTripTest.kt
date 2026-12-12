@@ -1,8 +1,12 @@
 package com.aii.player
 
+import androidx.media3.common.PlaybackParameters
+import androidx.test.core.app.ApplicationProvider
 import com.aii.player.verification.PipelineVerifier
+import com.aii.player.verification.WavGenerator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -10,24 +14,22 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Automated numerical proof executing the exact Media3 WavExtractor and 0-stage
- * AudioProcessingPipeline used by A-II Player's playback engine under Android 17 (API 37).
+ * End-to-end verification executing the real production pipeline:
+ *   Media3 WavExtractor -> LosslessRenderersFactory.buildAudioSink()
+ *   -> DefaultAudioSink -> AudioOutput.write() capture sink
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
 class WavLosslessRoundTripTest {
 
     @Test
-    fun media3LosslessPipeline_is100PercentBitExact_for48kAnd44k1() {
-        val report = PipelineVerifier.runFullVerificationSuite(
-            manufacturer = "Xiaomi/POCO",
-            model = "POCO F7 (Android 17 / API 37 Pipeline Proof)",
-            androidRelease = "17",
-            sdkInt = 37
-        )
+    fun realLosslessAudioSinkPipeline_is100PercentBitExact_for48kAnd44k1() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val report = PipelineVerifier.runFullVerificationSuite(context = context)
 
         println(report.toPlainTextReport())
 
+        assertEquals(PipelineVerifier.VERIFIED_PATH_DESCRIPTION, report.verifiedPipelinePath)
         assertEquals(0, report.audioProcessorCount)
         assertEquals(1.0f, report.playerGain, 0.0f)
         assertEquals(1.0f, report.playbackSpeed, 0.0f)
@@ -55,5 +57,49 @@ class WavLosslessRoundTripTest {
         assertFalse(report.negativeControlResult.isBitExact)
         assertEquals(1, report.negativeControlResult.maxAbsErrorLsb)
         assertTrue(report.negativeControlResult.nullResidualDbFs.isFinite())
+    }
+
+    @Test
+    fun realLosslessAudioSinkPipeline_detectsNonUnityVolumeAndNonDefaultSpeed() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val vec = WavGenerator.generateMultiTone16BitStereo(sampleRateHz = 48_000, durationMs = 250)
+
+        val attenuated = PipelineVerifier.runThroughRealLosslessAudioSink(
+            context = context,
+            wavBytes = vec.wavFileBytes,
+            volumeOverride = 0.75f
+        )
+        assertEquals(0.75f, attenuated.measuredOutputVolume, 1e-6f)
+        assertNotEquals(1.0f, attenuated.measuredOutputVolume, 1e-6f)
+
+        val spedUp = PipelineVerifier.runThroughRealLosslessAudioSink(
+            context = context,
+            wavBytes = vec.wavFileBytes,
+            playbackParametersOverride = PlaybackParameters(1.25f)
+        )
+        assertEquals(1.25f, spedUp.measuredPlaybackSpeed, 1e-6f)
+        assertNotEquals(1.0f, spedUp.measuredPlaybackSpeed, 1e-6f)
+    }
+
+    @Test
+    fun realLosslessAudioSink_provesRealSinkExecutionVia20msRampAndBitExactSteadyState() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val vec = WavGenerator.generateMultiTone16BitStereo(sampleRateHz = 48_000, durationMs = 250)
+        val run = PipelineVerifier.runThroughRealLosslessAudioSink(context, vec.wavFileBytes)
+
+        assertEquals(
+            "DefaultAudioSink must preserve exact total PCM byte count",
+            vec.rawPcmBytes.size,
+            run.capturedPcmBytes.size
+        )
+        val rampBytes = PipelineVerifier.steadyStateByteOffset(48_000, 2)
+        // First 20ms must show Media3 DefaultAudioSink.maybeRampUpVolume() activity (proving real sink ran)
+        val rampDiffers = (0 until rampBytes).any { i -> vec.rawPcmBytes[i] != run.capturedPcmBytes[i] }
+        assertTrue("Expected Media3 DefaultAudioSink 20ms startup ramp to be active", rampDiffers)
+
+        // Every single byte after the 20ms startup ramp must be 100% bit-exact
+        for (i in rampBytes until vec.rawPcmBytes.size) {
+            assertEquals("Steady-state PCM byte mismatch at index $i", vec.rawPcmBytes[i], run.capturedPcmBytes[i])
+        }
     }
 }

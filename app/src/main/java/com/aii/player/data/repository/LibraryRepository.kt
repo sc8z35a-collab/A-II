@@ -192,7 +192,6 @@ class LibraryRepository(context: Context) {
                             extraFallbackKeys.add(
                                 FastThumbnailEngine.makeKey(
                                     uriString = pair.audioUri,
-                                    albumId = null,
                                     isVideo = false,
                                     large = false,
                                     fallbackUriString = pair.videoUri
@@ -201,7 +200,6 @@ class LibraryRepository(context: Context) {
                             extraFallbackKeys.add(
                                 FastThumbnailEngine.makeKey(
                                     uriString = pair.audioUri,
-                                    albumId = null,
                                     isVideo = false,
                                     large = true,
                                     fallbackUriString = pair.videoUri
@@ -306,8 +304,8 @@ class LibraryRepository(context: Context) {
                 .filter { it.videoUri == uri }
                 .flatMap { p ->
                     listOf(
-                        FastThumbnailEngine.makeKey(p.audioUri, null, false, false, p.videoUri),
-                        FastThumbnailEngine.makeKey(p.audioUri, null, false, true, p.videoUri)
+                        FastThumbnailEngine.makeKey(p.audioUri, isVideo = false, large = false, fallbackUriString = p.videoUri),
+                        FastThumbnailEngine.makeKey(p.audioUri, isVideo = false, large = true, fallbackUriString = p.videoUri)
                     )
                 }
             FastThumbnailEngine.evictUris(appContext, listOf(uri), extraKeys)

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -16,8 +17,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 
 /**
- * Immutable snapshot captured synchronously on tap (<0.05ms, zero UI/playback lag)
- * describing the exact video frame timestamp and current zoom/pan viewport crop.
+ * Immutable snapshot captured synchronously on tap describing the exact video frame timestamp
+ * and current zoom/pan viewport crop.
  */
 data class FrameCaptureRequest(
     val videoUri: String,
@@ -44,17 +45,18 @@ data class FrameCaptureResult(
     val width: Int = 0,
     val height: Int = 0,
     val displayName: String? = null,
+    val usedKeyframeFallback: Boolean = false,
     val errorMessage: String? = null
 )
 
 /**
- * 100% lossless native-resolution video frame extractor:
- * - Decodes directly from the source video at full native coded resolution (never screen-scaled)
- *   using MediaMetadataRetriever OPTION_CLOSEST in uncompressed ARGB_8888
- * - When zoomed/panned in NowPlayingScreen, applies the exact mathematical inverse of the GPU
- *   graphicsLayer transform to crop pixel-for-pixel from the native decoded frame (zero rescaling)
- * - Encodes strictly as lossless PNG and saves in the background to Pictures/A-II Player/
- *   without touching or stalling the active video playback pipeline.
+ * Native-resolution 8-bit ARGB_8888 PNG video frame extractor:
+ * - Decodes directly from the source video at native coded resolution (never screen-scaled)
+ *   via MediaMetadataRetriever OPTION_CLOSEST, transparently reporting [FrameCaptureResult.usedKeyframeFallback]
+ *   if the decoder had to fall back to OPTION_CLOSEST_SYNC
+ * - Applies exact inverse of Compose graphicsLayer zoom/pan to crop without rescaling
+ * - Compresses as lossless 8-bit PNG into Pictures/A-II Player/ in the background
+ *   (Note: Android Bitmap/PNG output is 8-bit per channel SDR; 10-bit HDR sources are tone-mapped to 8-bit)
  */
 object LosslessFrameExtractor {
 
@@ -93,10 +95,6 @@ object LosslessFrameExtractor {
         val halfStageW = stageWidthPx.toDouble() * 0.5
         val halfStageH = stageHeightPx.toDouble() * 0.5
 
-        // Forward transform of normalized video coord (u, v) in [0, 1]:
-        //   x_screen = (u - 0.5) * scaledVidW + panOffsetX
-        //   y_screen = (v - 0.5) * scaledVidH + panOffsetY
-        // Visible viewport is x_screen in [-halfStageW, +halfStageW], y_screen in [-halfStageH, +halfStageH]
         val uLeft = (0.5 + (-halfStageW - panOffsetX.toDouble()) / scaledVidW).coerceIn(0.0, 1.0)
         val uRight = (0.5 + (halfStageW - panOffsetX.toDouble()) / scaledVidW).coerceIn(0.0, 1.0)
         val vTop = (0.5 + (-halfStageH - panOffsetY.toDouble()) / scaledVidH).coerceIn(0.0, 1.0)
@@ -134,35 +132,20 @@ object LosslessFrameExtractor {
         return "AII_${sanitized}_${ts}_${seq}.png"
     }
 
-    suspend fun extractAndSavePng(
-        context: Context,
-        request: FrameCaptureRequest
-    ): FrameCaptureResult = withContext(extractDispatcher) {
-        val appContext = context.applicationContext
-        val retriever = MediaMetadataRetriever()
-        var decodedBitmap: Bitmap? = null
+    /**
+     * Crops [decodedBitmap] to the viewport described by [request] without rescaling and
+     * writes lossless 8-bit ARGB_8888 PNG bytes into [output]. Returns (width, height) on success.
+     */
+    internal fun cropAndCompressPng(
+        decodedBitmap: Bitmap,
+        request: FrameCaptureRequest,
+        output: OutputStream
+    ): Pair<Int, Int>? {
         var softwareBitmap: Bitmap? = null
         var croppedBitmap: Bitmap? = null
-
-        try {
-            val uri = Uri.parse(request.videoUri)
-            if (!setRetrieverSource(appContext, retriever, uri)) {
-                return@withContext FrameCaptureResult(
-                    success = false,
-                    errorMessage = "動画を開けませんでした"
-                )
-            }
-
-            val timeUs = request.positionMs.coerceAtLeast(0L) * 1_000L
-            decodedBitmap = decodeExactNativeFrame(retriever, timeUs)
-                ?: return@withContext FrameCaptureResult(
-                    success = false,
-                    errorMessage = "フレームを取得できませんでした"
-                )
-
-            // Guarantee uncompressed software ARGB_8888 for lossless pixel crop & PNG encode
+        return try {
             softwareBitmap = if (
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && decodedBitmap.config == Bitmap.Config.HARDWARE) ||
+                decodedBitmap.config == Bitmap.Config.HARDWARE ||
                 decodedBitmap.config != Bitmap.Config.ARGB_8888
             ) {
                 decodedBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: decodedBitmap
@@ -195,24 +178,61 @@ object LosslessFrameExtractor {
                 }
             }
 
+            val ok = outputBitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+            if (ok) outputBitmap.width to outputBitmap.height else null
+        } finally {
+            if (croppedBitmap != null && croppedBitmap !== softwareBitmap) {
+                runCatching { croppedBitmap?.recycle() }
+            }
+            if (softwareBitmap != null && softwareBitmap !== decodedBitmap) {
+                runCatching { softwareBitmap?.recycle() }
+            }
+        }
+    }
+
+    suspend fun extractAndSavePng(
+        context: Context,
+        request: FrameCaptureRequest
+    ): FrameCaptureResult = withContext(extractDispatcher) {
+        val appContext = context.applicationContext
+        val retriever = MediaMetadataRetriever()
+        var decodedBitmap: Bitmap? = null
+
+        try {
+            val uri = Uri.parse(request.videoUri)
+            if (!setRetrieverSource(appContext, retriever, uri)) {
+                return@withContext FrameCaptureResult(
+                    success = false,
+                    errorMessage = "動画を開けませんでした"
+                )
+            }
+
+            val timeUs = request.positionMs.coerceAtLeast(0L) * 1_000L
+            val decoded = decodeExactNativeFrame(retriever, timeUs)
+                ?: return@withContext FrameCaptureResult(
+                    success = false,
+                    errorMessage = "フレームを取得できませんでした"
+                )
+            decodedBitmap = decoded.first
+            val usedKeyframeFallback = decoded.second
+
             val fileName = buildPngFileName(
                 title = request.title,
                 positionMs = request.positionMs,
                 seq = fileSequence.incrementAndGet()
             )
-            val saved = saveLosslessPngToGallery(appContext, outputBitmap, fileName)
-            if (!saved) {
-                return@withContext FrameCaptureResult(
+            val dims = saveLosslessPngToGallery(appContext, decodedBitmap, request, fileName)
+                ?: return@withContext FrameCaptureResult(
                     success = false,
                     errorMessage = "PNGの保存に失敗しました"
                 )
-            }
 
             FrameCaptureResult(
                 success = true,
-                width = outputBitmap.width,
-                height = outputBitmap.height,
-                displayName = fileName
+                width = dims.first,
+                height = dims.second,
+                displayName = fileName,
+                usedKeyframeFallback = usedKeyframeFallback
             )
         } catch (t: Throwable) {
             FrameCaptureResult(
@@ -221,37 +241,30 @@ object LosslessFrameExtractor {
             )
         } finally {
             runCatching { retriever.release() }
-            if (croppedBitmap != null && croppedBitmap !== softwareBitmap) {
-                runCatching { croppedBitmap?.recycle() }
-            }
-            if (softwareBitmap != null && softwareBitmap !== decodedBitmap) {
-                runCatching { softwareBitmap?.recycle() }
-            }
             runCatching { decodedBitmap?.recycle() }
         }
     }
 
-    private fun decodeExactNativeFrame(retriever: MediaMetadataRetriever, timeUs: Long): Bitmap? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val params = MediaMetadataRetriever.BitmapParams().apply {
-                preferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val exact = runCatching {
-                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, params)
-            }.getOrNull()
-            if (exact != null) return exact
-
-            val syncFallback = runCatching {
-                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, params)
-            }.getOrNull()
-            if (syncFallback != null) return syncFallback
+    private fun decodeExactNativeFrame(
+        retriever: MediaMetadataRetriever,
+        timeUs: Long
+    ): Pair<Bitmap, Boolean>? {
+        val params = MediaMetadataRetriever.BitmapParams().apply {
+            preferredConfig = Bitmap.Config.ARGB_8888
         }
-
-        return runCatching {
+        val exact = runCatching {
+            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, params)
+        }.getOrNull() ?: runCatching {
             retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+        }.getOrNull()
+        if (exact != null) return exact to false
+
+        val syncFallback = runCatching {
+            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, params)
         }.getOrNull() ?: runCatching {
             retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         }.getOrNull()
+        return syncFallback?.let { it to true }
     }
 
     private fun setRetrieverSource(
@@ -275,15 +288,14 @@ object LosslessFrameExtractor {
 
     private fun saveLosslessPngToGallery(
         context: Context,
-        bitmap: Bitmap,
+        decodedBitmap: Bitmap,
+        request: FrameCaptureRequest,
         displayName: String
-    ): Boolean {
+    ): Pair<Int, Int>? {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(MediaStore.Images.Media.WIDTH, bitmap.width)
-            put(MediaStore.Images.Media.HEIGHT, bitmap.height)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/A-II Player")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
@@ -291,28 +303,29 @@ object LosslessFrameExtractor {
         }
 
         val itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return false
+            ?: return null
 
         return try {
-            val compressed = resolver.openOutputStream(itemUri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            } ?: false
-
-            if (!compressed) {
+            val dims = resolver.openOutputStream(itemUri)?.use { out ->
+                cropAndCompressPng(decodedBitmap, request, out)
+            }
+            if (dims == null) {
                 runCatching { resolver.delete(itemUri, null, null) }
-                return false
+                return null
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val publish = ContentValues().apply {
+            val publish = ContentValues().apply {
+                put(MediaStore.Images.Media.WIDTH, dims.first)
+                put(MediaStore.Images.Media.HEIGHT, dims.second)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }
-                resolver.update(itemUri, publish, null, null)
             }
-            true
+            resolver.update(itemUri, publish, null, null)
+            dims
         } catch (_: Throwable) {
             runCatching { resolver.delete(itemUri, null, null) }
-            false
+            null
         }
     }
 }

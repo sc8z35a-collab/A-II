@@ -2,10 +2,18 @@ package com.aii.player
 
 import android.Manifest
 import android.app.Activity
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.Icon as AndroidIcon
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -107,7 +115,7 @@ import com.aii.player.ui.screens.ShortsScreen
 import com.aii.player.ui.screens.ShuffleScreen
 import com.aii.player.ui.screens.VerificationScreen
 import com.aii.player.ui.screens.VideosScreen
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.AiiPlayerTheme
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SongBlue
@@ -121,6 +129,28 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+    private var pipReceiverRegistered: Boolean = false
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val inShorts = viewModel.selectedTab.value == MainTab.SHORTS
+            when (action) {
+                ACTION_PIP_PLAY_PAUSE -> {
+                    if (inShorts) viewModel.toggleShortPlayPause()
+                    else viewModel.coordinator.togglePlayPause()
+                }
+                ACTION_PIP_NEXT -> {
+                    if (inShorts) viewModel.stepShortPage(+1)
+                    else viewModel.coordinator.skipNext()
+                }
+                ACTION_PIP_PREV -> {
+                    if (inShorts) viewModel.stepShortPage(-1)
+                    else viewModel.coordinator.skipPrevious()
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -128,11 +158,21 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         )
+        configureHdrAndHighRefreshRate()
+        registerPipActionReceiver()
         setContent {
             AiiPlayerTheme {
                 AiiPlayerAppRoot(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (pipReceiverRegistered) {
+            runCatching { unregisterReceiver(pipActionReceiver) }
+            pipReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     override fun onStart() {
@@ -148,16 +188,19 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (canEnterVideoPipNow()) {
-            val aspect = if (viewModel.selectedTab.value == MainTab.SHORTS) {
+            val isShorts = viewModel.selectedTab.value == MainTab.SHORTS
+            val aspect = if (isShorts) {
                 viewModel.shortsVideoAspectRatio.value
             } else {
                 viewModel.videoAspectRatio.value
             }
+            val playingNow = if (isShorts) viewModel.isShortsPlaying.value else viewModel.isPlaying.value
             runCatching {
                 enterPictureInPictureMode(
                     buildVideoPipParams(
                         aspectRatio = aspect,
-                        autoEnter = true
+                        autoEnter = true,
+                        isPlayingNow = playingNow
                     )
                 )
             }
@@ -172,6 +215,49 @@ class MainActivity : ComponentActivity() {
         viewModel.setInPipMode(isInPictureInPictureMode)
     }
 
+    private fun configureHdrAndHighRefreshRate() {
+        runCatching {
+            window.colorMode = ActivityInfo.COLOR_MODE_HDR
+        }
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return@runCatching
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.modeId != currentMode.modeId) {
+                val attrs = window.attributes
+                attrs.preferredDisplayModeId = bestMode.modeId
+                window.attributes = attrs
+            }
+        }
+    }
+
+    private fun registerPipActionReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PIP_PLAY_PAUSE)
+            addAction(ACTION_PIP_NEXT)
+            addAction(ACTION_PIP_PREV)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                pipActionReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            pipReceiverRegistered = true
+        }
+    }
+
     internal fun canEnterVideoPipNow(): Boolean {
         if (!viewModel.pipEnabled.value) return false
         if (viewModel.selectedTab.value == MainTab.SHORTS) {
@@ -184,29 +270,82 @@ class MainActivity : ComponentActivity() {
             track.hasVideo
     }
 
-    internal fun updatePipConfiguration(autoEnter: Boolean, aspectRatio: Float) {
+    internal fun updatePipConfiguration(
+        autoEnter: Boolean,
+        aspectRatio: Float,
+        isPlayingNow: Boolean
+    ) {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         runCatching {
-            setPictureInPictureParams(buildVideoPipParams(aspectRatio, autoEnter))
+            setPictureInPictureParams(buildVideoPipParams(aspectRatio, autoEnter, isPlayingNow))
         }
     }
 
-    private fun buildVideoPipParams(aspectRatio: Float, autoEnter: Boolean): PictureInPictureParams {
+    private fun buildPipPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(action).setPackage(packageName)
+        return PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildVideoPipParams(
+        aspectRatio: Float,
+        autoEnter: Boolean,
+        isPlayingNow: Boolean
+    ): PictureInPictureParams {
         val clamped = aspectRatio.coerceIn(0.42f, 2.39f)
         val rational = Rational((clamped * 1000f).roundToInt().coerceAtLeast(420), 1000)
+
+        val prevAction = RemoteAction(
+            AndroidIcon.createWithResource(this, android.R.drawable.ic_media_previous),
+            "前へ",
+            "前へ",
+            buildPipPendingIntent(ACTION_PIP_PREV, REQ_PIP_PREV)
+        )
+        val playPauseAction = RemoteAction(
+            AndroidIcon.createWithResource(
+                this,
+                if (isPlayingNow) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            ),
+            if (isPlayingNow) "一時停止" else "再生",
+            if (isPlayingNow) "一時停止" else "再生",
+            buildPipPendingIntent(ACTION_PIP_PLAY_PAUSE, REQ_PIP_PLAY_PAUSE)
+        )
+        val nextAction = RemoteAction(
+            AndroidIcon.createWithResource(this, android.R.drawable.ic_media_next),
+            "次へ",
+            "次へ",
+            buildPipPendingIntent(ACTION_PIP_NEXT, REQ_PIP_NEXT)
+        )
+
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(rational)
+            .setActions(listOf(prevAction, playPauseAction, nextAction))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnter)
             builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
     }
+
+    companion object {
+        private const val ACTION_PIP_PLAY_PAUSE = "com.aii.player.action.PIP_PLAY_PAUSE"
+        private const val ACTION_PIP_PREV = "com.aii.player.action.PIP_PREV"
+        private const val ACTION_PIP_NEXT = "com.aii.player.action.PIP_NEXT"
+        private const val REQ_PIP_PREV = 1001
+        private const val REQ_PIP_PLAY_PAUSE = 1002
+        private const val REQ_PIP_NEXT = 1003
+    }
 }
 
 private data class PairDialogRequest(
     val initialAudio: AudioItem? = null,
     val initialVideo: VideoItem? = null,
+    val initialOffsetMs: Long = 0L,
+    val initialCustomTitle: String? = null,
     val favoriteKey: String? = null
 )
 
@@ -214,6 +353,8 @@ private data class UnlinkConfirmRequest(
     val audioUri: String,
     val title: String,
     val isVideoSource: Boolean,
+    val currentOffsetMs: Long,
+    val customTitle: String?,
     val favoriteKey: String,
     val reopenAudio: AudioItem?,
     val reopenVideo: VideoItem?
@@ -233,6 +374,9 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.READ_MEDIA_AUDIO)
                 add(Manifest.permission.READ_MEDIA_VIDEO)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                }
                 add(Manifest.permission.POST_NOTIFICATIONS)
             } else {
                 add(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -241,14 +385,27 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     }
 
     fun checkMediaGranted(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
+                    PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+                    ) == PackageManager.PERMISSION_GRANTED
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+            else -> {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
         }
     }
 
@@ -270,7 +427,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         }
     }
 
-    // Non-blocking feedback Toast when background lossless PNG extraction completes
     LaunchedEffect(Unit) {
         viewModel.captureFeedback.collect { message ->
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -301,6 +457,10 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val autoHidePlayerUi by viewModel.autoHidePlayerUi.collectAsStateWithLifecycle()
     val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
 
+    val audioSignalPath by viewModel.audioSignalPath.collectAsStateWithLifecycle()
+    val verificationReport by viewModel.verificationReport.collectAsStateWithLifecycle()
+    val isRunningVerification by viewModel.isRunningVerification.collectAsStateWithLifecycle()
+
     val tracks by viewModel.libraryTracks.collectAsStateWithLifecycle()
     val audios by viewModel.audioItems.collectAsStateWithLifecycle()
     val videos by viewModel.videoItems.collectAsStateWithLifecycle()
@@ -319,6 +479,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val videoAspectRatio by viewModel.videoAspectRatio.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
+    val shuffleEnabled by viewModel.shuffleEnabled.collectAsStateWithLifecycle()
     val isNowPlayingExpanded by viewModel.isNowPlayingExpanded.collectAsStateWithLifecycle()
 
     var pairDialogRequest by remember { mutableStateOf<PairDialogRequest?>(null) }
@@ -327,7 +488,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
 
     val isShortsTab = selectedTab == MainTab.SHORTS
 
-    // Synchronize Android Picture-in-Picture params strictly for Video playback (NowPlaying or Shorts)
+    // Synchronize Android Picture-in-Picture params + RemoteAction Play/Pause icon
     LaunchedEffect(
         pipEnabled,
         currentMode,
@@ -350,10 +511,10 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 currentTrack?.hasVideo == true
         }
         val activeAspect = if (isShortsTab) shortsVideoAspectRatio else videoAspectRatio
-        (context as? MainActivity)?.updatePipConfiguration(autoEnter, activeAspect)
+        val playingNow = if (isShortsTab) isShortsPlaying else isPlaying
+        (context as? MainActivity)?.updatePipConfiguration(autoEnter, activeAspect, playingNow)
     }
 
-    // Build unified Favorites list (favorited visible songs in blue + favorited visible videos in red)
     val favoriteTracks = remember(tracks, videos, favoriteKeys) {
         if (favoriteKeys.isEmpty()) {
             emptyList()
@@ -390,13 +551,16 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     fun handleTrackLongPress(track: LibraryTrack) {
         val pairedAudioUri = if (track.isPaired) track.audioItem?.uriString else null
         if (pairedAudioUri != null) {
+            val existingPair = pairs.firstOrNull { it.audioUri == pairedAudioUri }
             unlinkConfirmRequest = UnlinkConfirmRequest(
                 audioUri = pairedAudioUri,
                 title = track.title,
                 isVideoSource = false,
+                currentOffsetMs = existingPair?.videoOffsetMs ?: track.videoOffsetMs,
+                customTitle = existingPair?.customTitle,
                 favoriteKey = track.favoriteKey,
                 reopenAudio = track.audioItem,
-                reopenVideo = null
+                reopenVideo = track.videoItem
             )
         } else {
             pairDialogRequest = PairDialogRequest(
@@ -410,12 +574,15 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     fun handleVideoLongPress(video: VideoItem) {
         val existingPair = pairs.firstOrNull { it.videoUri == video.uriString }
         if (existingPair != null) {
+            val pairedAudio = audios.firstOrNull { it.uriString == existingPair.audioUri }
             unlinkConfirmRequest = UnlinkConfirmRequest(
                 audioUri = existingPair.audioUri,
                 title = video.title,
                 isVideoSource = true,
+                currentOffsetMs = existingPair.videoOffsetMs,
+                customTitle = existingPair.customTitle,
                 favoriteKey = existingPair.audioUri,
-                reopenAudio = null,
+                reopenAudio = pairedAudio,
                 reopenVideo = video
             )
         } else {
@@ -427,13 +594,11 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         }
     }
 
-    // Continuous 120FPS scroll-driven top/bottom bar controller
     val chromeState = rememberScrollChromeState()
     LaunchedEffect(selectedTab, mediaLibraryMode, isDenseGridMode) {
         chromeState.revealAll()
     }
 
-    // Continuous interactive player sheet state (0f = minimized MiniPlayer, 1f = fullscreen NowPlaying)
     var rootHeightPx by remember { mutableFloatStateOf(1f) }
     var playerExpandProgress by remember { mutableFloatStateOf(0f) }
     var playerDismissUpPx by remember { mutableFloatStateOf(0f) }
@@ -487,7 +652,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             isSearchOpen -> viewModel.setSearchOpen(false)
             isHiddenManagerOpen -> viewModel.setHiddenManagerOpen(false)
             isSettingsOpen -> viewModel.setSettingsOpen(false)
-            // Pressing Android Back ONCE in SHORT immediately returns to the normal list screen
             isShortsTab -> viewModel.exitShortsToNormal()
             selectedTab == MainTab.FAVORITES -> viewModel.exitFavoritesToPreviousTab()
             else -> {
@@ -543,7 +707,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             .clipToBounds()
             .onSizeChanged { rootHeightPx = it.height.toFloat().coerceAtLeast(1f) }
     ) {
-        // 1. Main Library (Songs <-> Videos) / Shorts / Shuffle / Favorites Viewport
         if (!isInPipMode || isShortsTab) {
             Box(
                 modifier = Modifier
@@ -558,7 +721,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 AnimatedContent(
                     targetState = Pair(selectedTab, mediaLibraryMode),
                     transitionSpec = {
-                        // Zero wait time when entering or leaving SHORT
                         if (targetState.first == MainTab.SHORTS || initialState.first == MainTab.SHORTS) {
                             EnterTransition.None togetherWith ExitTransition.None
                         } else {
@@ -684,7 +846,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                     }
                 }
 
-                // 2. Top Bar (hidden on immersive Shorts tab & PiP)
                 if (!isShortsTab && !isInPipMode) {
                     Box(
                         modifier = Modifier
@@ -718,7 +879,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                     }
                 }
 
-                // 3. Bottom Chrome Overlay: COMPLETELY HIDDEN during SHORT playback & PiP
                 if (!isInPipMode && !isShortsTab) {
                     Box(
                         modifier = Modifier
@@ -785,7 +945,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                 }
                             }
 
-                            // Ultra-slim 38dp 3-tab icon-only bottom bar: [ 曲/動画トグル | SHORT | シャッフル ]
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -806,7 +965,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                 )
                             }
 
-                            // Pure OLED black navigation bar safe inset
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -819,7 +977,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             }
         }
 
-        // 4. Pure-black Search Overlay
         AnimatedVisibility(
             visible = isSearchOpen && !isInPipMode,
             enter = fadeIn(tween(180)) + slideInVertically(
@@ -849,7 +1006,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 5. App-local Hidden Manager Overlay (supports long-press drag-scroll range selection)
         AnimatedVisibility(
             visible = isHiddenManagerOpen && !isInPipMode,
             enter = slideInHorizontally(
@@ -876,7 +1032,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 6. Clean Settings Overlay (tests removed; includes auto-hide UI toggle)
         AnimatedVisibility(
             visible = isSettingsOpen && !isInPipMode,
             enter = slideInHorizontally(
@@ -893,15 +1048,18 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 showVideoThumbnails = showVideoThumbnails,
                 pipEnabled = pipEnabled,
                 autoHidePlayerUi = autoHidePlayerUi,
+                signalPath = audioSignalPath,
+                verificationReport = verificationReport,
+                isRunningVerification = isRunningVerification,
                 onToggleShowArtistName = viewModel::setShowArtistName,
                 onToggleShowVideoThumbnails = viewModel::setShowVideoThumbnails,
                 onTogglePipEnabled = viewModel::setPipEnabled,
                 onToggleAutoHidePlayerUi = viewModel::setAutoHidePlayerUi,
+                onRunVerification = viewModel::runManualPipelineVerification,
                 onBack = { viewModel.setSettingsOpen(false) }
             )
         }
 
-        // 7. Scrim behind rising fullscreen player sheet
         if (showScrim) {
             Box(
                 modifier = Modifier
@@ -913,7 +1071,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 8. Fullscreen Interactive NowPlaying Sheet
         val activeTrack = currentTrack
         if (activeTrack != null && showPlayerSheet) {
             val isCurrentFav = activeTrack.favoriteKey in favoriteKeys ||
@@ -937,6 +1094,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 videoSurfaceRebindNonceFlow = viewModel.videoSurfaceRebindNonce,
                 foregroundNonceFlow = viewModel.foregroundNonce,
                 repeatMode = repeatMode,
+                shuffleEnabled = shuffleEnabled,
                 onCollapse = { animatePlayerSheetTo(false) },
                 onSheetDragStart = {
                     isDraggingSheet = true
@@ -966,7 +1124,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                     isDraggingSheet = false
                     val h = rootHeightPx.coerceAtLeast(1f)
                     if (playerDismissUpPx < -1f) {
-                        // Effortless upward swipe minimization
                         val shouldDismissUp = velocityY < -110f ||
                             (velocityY <= 240f && playerDismissUpPx < -h * 0.03f)
                         sheetAnimJob?.cancel()
@@ -1008,6 +1165,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 onSkipNext = { viewModel.coordinator.skipNext() },
                 onSkipPrevious = { viewModel.coordinator.skipPrevious() },
                 onCycleRepeat = { viewModel.coordinator.cycleRepeatMode() },
+                onToggleShuffle = { viewModel.coordinator.toggleShuffle() },
                 onToggleFavorite = { viewModel.toggleFavorite(activeTrack.favoriteKey) },
                 onOpenPairDialog = { handleTrackLongPress(activeTrack) },
                 onCaptureFrame = viewModel::captureVideoFrame,
@@ -1031,13 +1189,14 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 9. Compact Minimal Inline-Search Link Sheet Overlay
         val req = pairDialogRequest
         if (req != null && !isInPipMode) {
             val favKey = req.favoriteKey
             PairLinkDialog(
                 initialAudio = req.initialAudio,
                 initialVideo = req.initialVideo,
+                initialOffsetMs = req.initialOffsetMs,
+                initialCustomTitle = req.initialCustomTitle,
                 allAudios = audios,
                 allVideos = videos,
                 showArtistName = showArtistName,
@@ -1046,28 +1205,42 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 onToggleFavorite = favKey?.let { key -> { viewModel.toggleFavorite(key) } },
                 isVideoLabeledAsSong = req.initialVideo?.uriString?.let { it in labeledVideoUris } == true,
                 onToggleVideoSongLabel = viewModel::toggleVideoSongLabel,
-                onConfirm = { audioUri, videoUri ->
-                    viewModel.linkAudioAndVideo(audioUri, videoUri, 0L)
+                onConfirm = { audioUri, videoUri, offsetMs, customTitle ->
+                    viewModel.linkAudioAndVideo(audioUri, videoUri, offsetMs, customTitle)
                 },
                 onDismiss = { pairDialogRequest = null }
             )
         }
 
-        // 10. Small Centered Unlink Popup
         val unlinkReq = unlinkConfirmRequest
         if (unlinkReq != null && !isInPipMode) {
             UnlinkConfirmDialog(
                 title = unlinkReq.title,
                 isVideoSource = unlinkReq.isVideoSource,
                 isFavorite = unlinkReq.favoriteKey in favoriteKeys,
+                currentOffsetMs = unlinkReq.currentOffsetMs,
                 onToggleFavorite = { viewModel.toggleFavorite(unlinkReq.favoriteKey) },
-                onUnlink = {
-                    viewModel.unlinkPair(unlinkReq.audioUri)
+                onUpdateOffset = { nextOffset ->
+                    viewModel.updatePairOffset(unlinkReq.audioUri, nextOffset)
+                    unlinkConfirmRequest = unlinkReq.copy(currentOffsetMs = nextOffset)
+                },
+                onEditPair = {
                     unlinkConfirmRequest = null
                     pairDialogRequest = PairDialogRequest(
                         initialAudio = unlinkReq.reopenAudio,
                         initialVideo = unlinkReq.reopenVideo,
-                        favoriteKey = unlinkReq.reopenAudio?.uriString ?: unlinkReq.reopenVideo?.uriString
+                        initialOffsetMs = unlinkReq.currentOffsetMs,
+                        initialCustomTitle = unlinkReq.customTitle,
+                        favoriteKey = unlinkReq.favoriteKey
+                    )
+                },
+                onUnlink = {
+                    viewModel.unlinkPair(unlinkReq.audioUri)
+                    unlinkConfirmRequest = null
+                    pairDialogRequest = PairDialogRequest(
+                        initialAudio = if (unlinkReq.isVideoSource) null else unlinkReq.reopenAudio,
+                        initialVideo = if (unlinkReq.isVideoSource) unlinkReq.reopenVideo else null,
+                        favoriteKey = if (unlinkReq.isVideoSource) unlinkReq.reopenVideo?.uriString else unlinkReq.reopenAudio?.uriString
                     )
                 },
                 onDismiss = { unlinkConfirmRequest = null }
@@ -1076,12 +1249,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     }
 }
 
-/**
- * Ultra-slim 38dp 3-tab icon-only pure OLED black bottom bar (hidden during SHORT playback):
- * 1. Unified 曲 <-> 動画 toggle (Blue music / Red video; tap toggles mode)
- * 2. SHORT (fullscreen zero-delay vertical short video feed)
- * 3. シャッフル
- */
 @Composable
 private fun SlimBottomBar(
     selectedTab: MainTab,
@@ -1125,7 +1292,7 @@ private fun SlimBottomBar(
                 icon = Icons.Rounded.Shuffle,
                 contentDescription = "シャッフル",
                 selected = selectedTab == MainTab.SHUFFLE,
-                activeColor = AccentCyan,
+                activeColor = AccentBlue,
                 enabled = isInteractive,
                 onClick = { onSelectTab(MainTab.SHUFFLE) },
                 modifier = Modifier.weight(1f)

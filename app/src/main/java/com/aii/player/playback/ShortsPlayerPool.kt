@@ -20,8 +20,10 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import com.aii.player.data.model.MediaQualityBadges
 import com.aii.player.data.model.MediaQualityClassifier
+import com.aii.player.data.model.PlaybackMode
 import com.aii.player.data.model.VideoItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,13 +37,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Zero-delay 3-slot pre-warmed ExoPlayer pool dedicated to fullscreen vertical Shorts:
- * - Pre-decodes & renders the exact first frame of [activeIndex - 1], [activeIndex], and [activeIndex + 1]
- *   onto each page's dedicated TextureView BEFORE the user even starts swiping.
- * - Uses bufferForPlaybackMs = 0 (local flash UFS storage) and VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
- *   so switching pages happens in <1ms with ZERO wait time, ZERO thumbnail flash, ZERO play-icon flash,
- *   and ZERO stale stopped-frame leak from the previous Short.
- * - Releases all hardware decoders immediately upon leaving Shorts to keep idle power at zero.
+ * 3-slot pre-warmed ExoPlayer pool dedicated to fullscreen vertical Shorts:
+ * - Pre-warms [activeIndex - 1], [activeIndex], and [activeIndex + 1] onto dedicated TextureViews
+ * - Feeds live audio telemetry for the active Short slot into [AudioDiagnosticsMonitor]
+ * - Honors saved resume positions when returning to previously watched Shorts
+ * - Releases all hardware decoders immediately upon leaving Shorts
  */
 @OptIn(UnstableApi::class)
 class ShortsPlayerPool(context: Context) {
@@ -52,6 +52,8 @@ class ShortsPlayerPool(context: Context) {
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
     private var hasAudioFocus: Boolean = false
+    private var activeDiagnosticsSlot: PoolSlot? = null
+    private var activeDiagnosticsListener: AnalyticsListener? = null
 
     private val mediaAudioAttributes: AudioAttributes =
         LosslessRenderersFactory.LOSSLESS_AUDIO_ATTRIBUTES
@@ -59,6 +61,7 @@ class ShortsPlayerPool(context: Context) {
     private inner class PoolSlot(val id: Int) {
         val player: ExoPlayer = buildShortExoPlayer()
         var boundUri: String? = null
+        var boundTitle: String = ""
         var attachedTextureView: TextureView? = null
         var renderedFirstFrameUri: String? = null
         var aspectRatio: Float = 9f / 16f
@@ -174,6 +177,7 @@ class ShortsPlayerPool(context: Context) {
             audioProbeJob = null
             clearSurface()
             boundUri = null
+            boundTitle = ""
             renderedFirstFrameUri = null
             knownDurationMs = 0L
             knownWidth = 0
@@ -248,7 +252,6 @@ class ShortsPlayerPool(context: Context) {
 
     private fun buildShortExoPlayer(): ExoPlayer {
         val renderersFactory = LosslessRenderersFactory(appContext)
-        // Zero playback-start buffer delay: local UFS storage streams instantly with 0ms artificial wait
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 1_500,
@@ -274,8 +277,8 @@ class ShortsPlayerPool(context: Context) {
     }
 
     /**
-     * Activates Shorts playback and synchronously pre-warms [activeIndex], [activeIndex + 1],
-     * and [activeIndex - 1] so initial start and every vertical swipe happen with 0ms latency.
+     * Activates Shorts playback and pre-warms [activeIndex], [activeIndex + 1], and [activeIndex - 1].
+     * Applies [initialStartPositionMs] whenever resuming a previously watched Short.
      */
     fun syncWindow(
         videos: List<VideoItem>,
@@ -299,7 +302,6 @@ class ShortsPlayerPool(context: Context) {
         val previousActiveUri = _activeUri.value
         _activeUri.value = activeVideo.uriString
 
-        // Pause outgoing active slot immediately before touching anything else
         if (previousActiveUri != null && previousActiveUri != activeVideo.uriString) {
             slots.firstOrNull { it.boundUri == previousActiveUri }?.let { prev ->
                 prev.player.volume = 0f
@@ -308,7 +310,6 @@ class ShortsPlayerPool(context: Context) {
             }
         }
 
-        // Priority order: active first, then next (+1), then previous (-1)
         val desiredVideos = ArrayList<VideoItem>(MAX_POOL_SIZE)
         val desiredUriSet = LinkedHashSet<String>(MAX_POOL_SIZE)
         for (idx in listOf(safeIndex, safeIndex + 1, safeIndex - 1)) {
@@ -320,20 +321,20 @@ class ShortsPlayerPool(context: Context) {
             }
         }
 
-        // Ensure enough ExoPlayer slots exist for this window (at most 3)
         while (slots.size < desiredVideos.size) {
             slots.add(PoolSlot(slots.size))
         }
 
-        // Unbind any slot whose video is no longer inside the [active-1 .. active+1] window
         for (slot in slots) {
             val uri = slot.boundUri
             if (uri != null && uri !in desiredUriSet) {
+                if (slot === activeDiagnosticsSlot) {
+                    detachActiveDiagnostics()
+                }
                 slot.resetForUnbind()
             }
         }
 
-        // Bind any desired video that does not already have a warm slot
         for (video in desiredVideos) {
             val existing = slots.firstOrNull { it.boundUri == video.uriString }
             val isTargetActive = video.uriString == activeVideo.uriString
@@ -341,6 +342,7 @@ class ShortsPlayerPool(context: Context) {
             if (existing == null) {
                 val freeSlot = slots.firstOrNull { it.boundUri == null } ?: continue
                 freeSlot.boundUri = video.uriString
+                freeSlot.boundTitle = video.title
                 freeSlot.renderedFirstFrameUri = null
                 freeSlot.knownDurationMs = video.durationMs.coerceAtLeast(0L)
                 freeSlot.knownWidth = video.width
@@ -355,12 +357,11 @@ class ShortsPlayerPool(context: Context) {
                     9f / 16f
                 }
 
-                // Attach its dedicated TextureView immediately if already composed
                 registeredSurfaces[video.uriString]?.let { tv ->
                     freeSlot.attachSurface(tv)
                 }
 
-                val startPos = if (isTargetActive && initialStartPositionMs != null) {
+                val startPos = if (isTargetActive && initialStartPositionMs != null && initialStartPositionMs > 0L) {
                     val dur = video.durationMs
                     if (dur > 0L) initialStartPositionMs.coerceIn(0L, (dur - 400L).coerceAtLeast(0L))
                     else initialStartPositionMs.coerceAtLeast(0L)
@@ -378,7 +379,7 @@ class ShortsPlayerPool(context: Context) {
                     prepare()
                 }
             } else {
-                // Slot is ALREADY warm & decoded -> just attach TextureView if needed and flip playback
+                existing.boundTitle = video.title
                 registeredSurfaces[video.uriString]?.let { tv ->
                     existing.attachSurface(tv)
                 }
@@ -387,11 +388,18 @@ class ShortsPlayerPool(context: Context) {
                     existing.player.apply {
                         repeatMode = Player.REPEAT_MODE_ONE
                         playbackParameters = PlaybackParameters.DEFAULT
-                        if (initialStartPositionMs != null && previousActiveUri == null) {
+                        if (initialStartPositionMs != null && initialStartPositionMs > 0L &&
+                            (previousActiveUri == null || previousActiveUri != video.uriString)
+                        ) {
                             val dur = video.durationMs
-                            val clamped = if (dur > 0L) initialStartPositionMs.coerceIn(0L, (dur - 400L).coerceAtLeast(0L))
-                            else initialStartPositionMs.coerceAtLeast(0L)
-                            seekTo(clamped)
+                            val clamped = if (dur > 0L) {
+                                initialStartPositionMs.coerceIn(0L, (dur - 400L).coerceAtLeast(0L))
+                            } else {
+                                initialStartPositionMs.coerceAtLeast(0L)
+                            }
+                            if (kotlin.math.abs(currentPosition - clamped) > 400L) {
+                                seekTo(clamped)
+                            }
                         }
                         volume = if (shouldPlayNow) LosslessRenderersFactory.ENFORCED_UNITY_GAIN else 0f
                         if (playbackState == Player.STATE_IDLE) prepare()
@@ -407,6 +415,7 @@ class ShortsPlayerPool(context: Context) {
         }
 
         val currentActiveSlot = activeSlot()
+        attachDiagnosticsToActiveSlot(currentActiveSlot)
         if (currentActiveSlot != null) {
             _activeAspectRatio.value = currentActiveSlot.aspectRatio
             _isActivePlaying.value = currentActiveSlot.player.isPlaying ||
@@ -421,10 +430,41 @@ class ShortsPlayerPool(context: Context) {
         updateAnchorTicker()
     }
 
-    /**
-     * Binds a page's dedicated TextureView to its matching pre-warmed slot.
-     * Never binds another video's player to this TextureView.
-     */
+    private fun attachDiagnosticsToActiveSlot(slot: PoolSlot?) {
+        if (slot === activeDiagnosticsSlot) {
+            if (slot != null) {
+                AudioDiagnosticsMonitor.updateActiveSource(
+                    title = slot.boundTitle,
+                    mode = PlaybackMode.VIDEO,
+                    sourceKindLabel = "SHORT"
+                )
+            }
+            return
+        }
+        detachActiveDiagnostics()
+        if (slot == null) return
+        val listener = AudioDiagnosticsMonitor.createAnalyticsListener(appContext)
+        slot.player.addAnalyticsListener(listener)
+        activeDiagnosticsSlot = slot
+        activeDiagnosticsListener = listener
+        AudioDiagnosticsMonitor.updateActiveSource(
+            title = slot.boundTitle,
+            mode = PlaybackMode.VIDEO,
+            sourceKindLabel = "SHORT"
+        )
+        AudioDiagnosticsMonitor.refreshSystemOutput(appContext)
+    }
+
+    private fun detachActiveDiagnostics() {
+        val slot = activeDiagnosticsSlot
+        val listener = activeDiagnosticsListener
+        if (slot != null && listener != null) {
+            runCatching { slot.player.removeAnalyticsListener(listener) }
+        }
+        activeDiagnosticsSlot = null
+        activeDiagnosticsListener = null
+    }
+
     fun registerTextureView(uri: String, textureView: TextureView) {
         registeredSurfaces[uri] = textureView
         val slot = slots.firstOrNull { it.boundUri == uri } ?: return
@@ -515,6 +555,7 @@ class ShortsPlayerPool(context: Context) {
         isPoolActive = false
         anchorTickerJob?.cancel()
         anchorTickerJob = null
+        detachActiveDiagnostics()
         abandonAudioFocus()
 
         for (slot in slots) {

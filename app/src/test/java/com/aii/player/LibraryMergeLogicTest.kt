@@ -20,10 +20,7 @@ class LibraryMergeLogicTest {
         album = "Album $id",
         durationMs = 200_000L,
         mimeType = "audio/flac",
-        sizeBytes = 30_000_000L,
-        dateAddedSec = 1000L + id,
-        albumId = id,
-        relativePath = "Music/"
+        dateAddedSec = 1000L + id
     )
 
     private fun sampleVideo(id: Long, title: String) = VideoItem(
@@ -33,11 +30,9 @@ class LibraryMergeLogicTest {
         displayName = "$title.mp4",
         durationMs = 210_000L,
         mimeType = "video/mp4",
-        sizeBytes = 80_000_000L,
         dateAddedSec = 1000L + id,
         width = 1920,
-        height = 1080,
-        relativePath = "Movies/"
+        height = 1080
     )
 
     @Test

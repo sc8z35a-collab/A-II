@@ -39,7 +39,7 @@ import com.aii.player.data.model.LibraryTrack
 import com.aii.player.data.model.MediaPair
 import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.ShuffleMediaKind
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceHairline
@@ -196,7 +196,7 @@ private fun ShuffleHeaderRow(
             Icon(
                 imageVector = Icons.Rounded.Shuffle,
                 contentDescription = "シャッフル",
-                tint = if (isVideo) VideoRed else AccentCyan,
+                tint = if (isVideo) VideoRed else AccentBlue,
                 modifier = Modifier.size(16.dp)
             )
         }

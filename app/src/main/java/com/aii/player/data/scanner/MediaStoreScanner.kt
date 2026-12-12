@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import com.aii.player.data.model.AudioItem
+import com.aii.player.data.model.ShortVideoClassifier
 import com.aii.player.data.model.VideoItem
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -31,16 +32,25 @@ class MediaStoreScanner(private val context: Context) {
     }
 
     fun hasVideoPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
+                    PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+                    ) == PackageManager.PERMISSION_GRANTED
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+            else -> {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
         }
     }
-
-    suspend fun scanAudioFiles(): List<AudioItem> = scanAudioFilesWithStatus().items
 
     suspend fun scanAudioFilesWithStatus(): MediaScanResult<AudioItem> = withContext(Dispatchers.IO) {
         if (!hasAudioPermission()) {
@@ -56,9 +66,7 @@ class MediaStoreScanner(private val context: Context) {
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.MIME_TYPE,
-            MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.DATE_ADDED,
-            MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.RELATIVE_PATH,
             MediaStore.Audio.Media.IS_ALARM,
             MediaStore.Audio.Media.IS_NOTIFICATION,
@@ -69,8 +77,6 @@ class MediaStoreScanner(private val context: Context) {
         }
         val projection = projectionList.toTypedArray()
 
-        // Include downloaded music even if IS_MUSIC metadata flag is absent,
-        // while excluding system tones, pending/trashed items, and all voice/call recording files.
         val selection = buildString {
             append("${MediaStore.Audio.Media.DURATION} >= ? AND ${MediaStore.Audio.Media.SIZE} > 0")
             append(" AND ${MediaStore.MediaColumns.IS_PENDING} = 0")
@@ -98,9 +104,7 @@ class MediaStoreScanner(private val context: Context) {
                 val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                 val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
-                val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
                 val pathCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.RELATIVE_PATH)
                 val alarmCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_ALARM)
                 val notifCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_NOTIFICATION)
@@ -143,18 +147,13 @@ class MediaStoreScanner(private val context: Context) {
                         album = album,
                         durationMs = cursor.getLong(durationCol),
                         mimeType = mimeType,
-                        sizeBytes = cursor.getLong(sizeCol),
-                        dateAddedSec = cursor.getLong(dateCol),
-                        albumId = cursor.getLong(albumIdCol),
-                        relativePath = relativePath
+                        dateAddedSec = cursor.getLong(dateCol)
                     )
                 }
             }
         }
         MediaScanResult(items = items, authoritative = querySucceeded)
     }
-
-    suspend fun scanVideoFiles(): List<VideoItem> = scanVideoFilesWithStatus().items
 
     suspend fun scanVideoFilesWithStatus(): MediaScanResult<VideoItem> = withContext(Dispatchers.IO) {
         if (!hasVideoPermission()) {
@@ -169,12 +168,10 @@ class MediaStoreScanner(private val context: Context) {
             MediaStore.Video.Media.ARTIST,
             MediaStore.Video.Media.DURATION,
             MediaStore.Video.Media.MIME_TYPE,
-            MediaStore.Video.Media.SIZE,
             MediaStore.Video.Media.DATE_ADDED,
             MediaStore.Video.Media.WIDTH,
             MediaStore.Video.Media.HEIGHT,
-            MediaStore.Video.Media.ORIENTATION,
-            MediaStore.Video.Media.RELATIVE_PATH
+            MediaStore.Video.Media.ORIENTATION
         )
 
         val selection = buildString {
@@ -203,12 +200,10 @@ class MediaStoreScanner(private val context: Context) {
                 val artistCol = cursor.getColumnIndex(MediaStore.Video.Media.ARTIST)
                 val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
                 val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
                 val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
                 val orientationCol = cursor.getColumnIndex(MediaStore.Video.Media.ORIENTATION)
-                val pathCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.RELATIVE_PATH)
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
@@ -223,12 +218,11 @@ class MediaStoreScanner(private val context: Context) {
                     val rawWidth = cursor.getInt(widthCol)
                     val rawHeight = cursor.getInt(heightCol)
                     val orientation = if (orientationCol >= 0) cursor.getInt(orientationCol) else 0
-                    val (effectiveWidth, effectiveHeight) =
-                        com.aii.player.data.model.ShortVideoClassifier.effectiveDimensions(
-                            rawWidth = rawWidth,
-                            rawHeight = rawHeight,
-                            orientationDegrees = orientation
-                        )
+                    val (effectiveWidth, effectiveHeight) = ShortVideoClassifier.effectiveDimensions(
+                        rawWidth = rawWidth,
+                        rawHeight = rawHeight,
+                        orientationDegrees = orientation
+                    )
 
                     items += VideoItem(
                         id = id,
@@ -237,11 +231,9 @@ class MediaStoreScanner(private val context: Context) {
                         displayName = displayName,
                         durationMs = cursor.getLong(durationCol),
                         mimeType = cursor.getString(mimeCol).orEmpty(),
-                        sizeBytes = cursor.getLong(sizeCol),
                         dateAddedSec = cursor.getLong(dateCol),
                         width = effectiveWidth,
                         height = effectiveHeight,
-                        relativePath = cursor.getString(pathCol).orEmpty(),
                         artist = artist
                     )
                 }
@@ -254,7 +246,6 @@ class MediaStoreScanner(private val context: Context) {
         private val RECORDING_PATH_SEGMENTS = setOf(
             "recordings",
             "recording",
-            "record",
             "sound_recorder",
             "soundrecorder",
             "sound recorder",
@@ -313,7 +304,7 @@ class MediaStoreScanner(private val context: Context) {
         )
 
         /**
-         * Returns true if an audio entry represents a voice memo, HyperOS Sound Recorder file,
+         * Returns true if an audio entry represents a voice memo, system Sound Recorder file,
          * or call recording rather than music.
          */
         fun isRecordingAudio(

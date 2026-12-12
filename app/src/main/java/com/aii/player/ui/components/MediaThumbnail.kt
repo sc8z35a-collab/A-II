@@ -61,15 +61,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * High-resolution 3-tier thumbnail engine tuned for POCO F7 (446 PPI 1.5K AMOLED / 120FPS / Android 17):
- * - Strict per-URI cache keys (never collides on shared Download/ folder albumId)
- * - Full-color ARGB_8888 decoding: 288-512px for crisp list tiles, 1024-1600px for fullscreen NowPlaying
- * - Complete multi-source cascade:
- *   - Audio: MediaMetadataRetriever embeddedPicture (full native cover art) -> MediaStore loadThumbnail -> paired video fallback
- *   - Video: Embedded cover art / MediaMetadataRetriever HD keyframe (with black intro frame avoidance) <-> MediaStore loadThumbnail
- * - L1: 48MB ImageBitmap memory LruCache (0ms hit)
- * - L2: High-quality WebP disk cache (thumbs_v3, Q90/Q92, <2ms hit)
- * - L3: 4-worker bounded IO pool with instant cancellation on off-screen scroll
+ * 3-tier ARGB_8888 thumbnail engine keyed strictly by media URI:
+ * - L1: 48MB ImageBitmap memory LruCache
+ * - L2: WebP disk cache (thumbs_v3, Q90/Q92)
+ * - L3: 4-worker bounded IO pool (embedded art -> MediaStore thumbnail -> paired video fallback)
  */
 object FastThumbnailEngine {
 
@@ -85,14 +80,12 @@ object FastThumbnailEngine {
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(48 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {
-            // ARGB_8888 footprint in KB (4 bytes per pixel)
             return ((value.width.toLong() * value.height.toLong() * 4L) / 1024L)
                 .toInt()
                 .coerceAtLeast(1)
         }
     }
 
-    // Track URIs confirmed to have no artwork across all decoders (cleared on pull-to-refresh)
     private val missingKeys = ConcurrentHashMap.newKeySet<String>()
     private val legacyCleaned = AtomicBoolean(false)
 
@@ -107,12 +100,11 @@ object FastThumbnailEngine {
     private val scalePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     /**
-     * Strictly keys thumbnails by media URI (never by folder-shared albumId) so tracks in
-     * Download/ or untagged directories never collide or poison each other's negative cache.
+     * Strictly keys thumbnails by media URI so tracks in Download/ or untagged directories
+     * never collide or poison each other's negative cache.
      */
     fun makeKey(
         uriString: String,
-        albumId: Long?,
         isVideo: Boolean,
         large: Boolean,
         fallbackUriString: String? = null
@@ -135,10 +127,6 @@ object FastThumbnailEngine {
         missingKeys.clear()
     }
 
-    /**
-     * Purges all L1 RAM, L2 WebP disk cache, and negative cache entries associated with
-     * deleted device media URIs (and any optional extra paired-fallback keys).
-     */
     fun evictUris(
         context: Context,
         uris: Collection<String>,
@@ -149,13 +137,12 @@ object FastThumbnailEngine {
         val keysToDelete = LinkedHashSet<String>(extraKeys)
 
         for (uri in uriSet) {
-            keysToDelete.add(makeKey(uri, albumId = null, isVideo = true, large = false))
-            keysToDelete.add(makeKey(uri, albumId = null, isVideo = true, large = true))
-            keysToDelete.add(makeKey(uri, albumId = null, isVideo = false, large = false))
-            keysToDelete.add(makeKey(uri, albumId = null, isVideo = false, large = true))
+            keysToDelete.add(makeKey(uri, isVideo = true, large = false))
+            keysToDelete.add(makeKey(uri, isVideo = true, large = true))
+            keysToDelete.add(makeKey(uri, isVideo = false, large = false))
+            keysToDelete.add(makeKey(uri, isVideo = false, large = true))
         }
 
-        // Purge matching L1 memory cache entries (including any paired |fb:<videoUri> keys)
         for (key in memoryCache.snapshot().keys) {
             if (key in keysToDelete || uriSet.any { key.contains(it) }) {
                 memoryCache.remove(key)
@@ -163,10 +150,8 @@ object FastThumbnailEngine {
             }
         }
 
-        // Purge matching negative cache entries
         missingKeys.removeIf { key -> key in keysToDelete || uriSet.any { key.contains(it) } }
 
-        // Purge matching L2 WebP disk cache files
         val appContext = context.applicationContext
         for (key in keysToDelete) {
             runCatching {
@@ -180,7 +165,6 @@ object FastThumbnailEngine {
         context: Context,
         key: String,
         uriString: String,
-        albumId: Long?,
         isVideo: Boolean,
         large: Boolean,
         fallbackUriString: String? = null
@@ -198,7 +182,6 @@ object FastThumbnailEngine {
             val maxEdge = if (large) LARGE_MAX_EDGE_PX else LIST_MAX_EDGE_PX
             val cacheFile = diskCacheFile(context, key)
 
-            // Tier L2: High-resolution WebP disk cache (<2ms)
             if (cacheFile.exists() && cacheFile.length() > 0L) {
                 val opts = BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -215,14 +198,12 @@ object FastThumbnailEngine {
 
             ensureActive()
 
-            // Tier L3: Complete high-resolution multi-source decode
             var raw = if (isVideo) {
                 decodeVideoArtwork(context, uriString, targetShortEdge, maxEdge, large)
             } else {
                 decodeAudioArtwork(context, uriString, targetShortEdge, maxEdge)
             }
 
-            // Paired track fallback: if an audio file has no art, render its linked video's HD frame
             if (raw == null && !isVideo && !fallbackUriString.isNullOrBlank()) {
                 ensureActive()
                 raw = decodeVideoArtwork(context, fallbackUriString, targetShortEdge, maxEdge, large)
@@ -256,7 +237,6 @@ object FastThumbnailEngine {
             for (item in items) {
                 val key = makeKey(
                     uriString = item.uriString,
-                    albumId = item.albumId,
                     isVideo = item.isVideo,
                     large = false,
                     fallbackUriString = item.fallbackUriString
@@ -267,7 +247,6 @@ object FastThumbnailEngine {
                         context = appContext,
                         key = key,
                         uriString = item.uriString,
-                        albumId = item.albumId,
                         isVideo = item.isVideo,
                         large = false,
                         fallbackUriString = item.fallbackUriString
@@ -283,7 +262,6 @@ object FastThumbnailEngine {
 
     data class PrefetchTarget(
         val uriString: String,
-        val albumId: Long?,
         val isVideo: Boolean,
         val fallbackUriString: String? = null
     )
@@ -295,11 +273,7 @@ object FastThumbnailEngine {
         maxEdge: Int
     ): Bitmap? {
         val uri = Uri.parse(uriString)
-
-        // 1. Direct full-resolution embedded cover art (ID3 APIC / FLAC PICTURE / MP4 covr / Opus)
         extractEmbeddedArt(context, uri, targetShortEdge, maxEdge)?.let { return it }
-
-        // 2. Platform MediaStore thumbnail (also picks up sibling folder cover.jpg / albumart.jpg)
         return runCatching {
             context.contentResolver.loadThumbnail(uri, Size(maxEdge, maxEdge), null)
         }.getOrNull()
@@ -315,7 +289,6 @@ object FastThumbnailEngine {
         val uri = Uri.parse(uriString)
         var mediaStoreFallback: Bitmap? = null
 
-        // For list tiles, try fast platform thumbnail first if it is crisp and non-black
         if (!large) {
             val fastThumb = runCatching {
                 context.contentResolver.loadThumbnail(uri, Size(maxEdge, maxEdge), null)
@@ -329,7 +302,6 @@ object FastThumbnailEngine {
             }
         }
 
-        // High-resolution MediaMetadataRetriever extraction (embedded cover art or crisp keyframe)
         val retrieverFrame = extractVideoViaRetriever(context, uri, targetShortEdge, maxEdge)
         if (retrieverFrame != null) {
             mediaStoreFallback?.recycle()
@@ -340,7 +312,6 @@ object FastThumbnailEngine {
             return mediaStoreFallback
         }
 
-        // Final fallback for large tier if MediaMetadataRetriever couldn't decode container
         return runCatching {
             context.contentResolver.loadThumbnail(uri, Size(maxEdge, maxEdge), null)
         }.getOrNull()
@@ -374,7 +345,6 @@ object FastThumbnailEngine {
         return try {
             if (!setRetrieverSource(context, retriever, uri)) return null
 
-            // Prefer full-res embedded cover art when present (e.g. music videos with embedded artwork)
             retriever.embeddedPicture?.let { artBytes ->
                 decodeBytesHighQuality(artBytes, targetShortEdge, maxEdge)?.let { return it }
             }
@@ -392,7 +362,6 @@ object FastThumbnailEngine {
 
             val primary = decodeRetrieverFrame(retriever, primaryTimeUs, maxEdge)
             if (primary != null) {
-                // Skip black fade-in intros by sampling 25% into the video when primary frame is dark
                 if (durationMs >= 6_000L && isMostlyDarkFrame(primary)) {
                     val altTimeUs = (durationMs / 4L) * 1_000L
                     val alt = decodeRetrieverFrame(retriever, altTimeUs, maxEdge)
@@ -405,7 +374,6 @@ object FastThumbnailEngine {
                 return primary
             }
 
-            // Fallback to first decodable keyframe
             decodeRetrieverFrame(retriever, -1L, maxEdge)
         } catch (_: Throwable) {
             null
@@ -438,17 +406,16 @@ object FastThumbnailEngine {
         timeUs: Long,
         maxEdge: Int
     ): Bitmap? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            val scaled = runCatching {
-                retriever.getScaledFrameAtTime(
-                    timeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    maxEdge,
-                    maxEdge
-                )
-            }.getOrNull()
-            if (scaled != null) return scaled
-        }
+        val scaled = runCatching {
+            retriever.getScaledFrameAtTime(
+                timeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                maxEdge,
+                maxEdge
+            )
+        }.getOrNull()
+        if (scaled != null) return scaled
+
         return runCatching {
             retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         }.getOrNull()
@@ -485,7 +452,7 @@ object FastThumbnailEngine {
     }
 
     private fun isMostlyDarkFrame(bitmap: Bitmap): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.HARDWARE) {
+        if (bitmap.config == Bitmap.Config.HARDWARE) {
             return false
         }
         val w = bitmap.width
@@ -508,7 +475,7 @@ object FastThumbnailEngine {
     }
 
     private fun scaleHighQuality(source: Bitmap, targetShortEdge: Int, maxEdge: Int): Bitmap {
-        val swSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && source.config == Bitmap.Config.HARDWARE) {
+        val swSource = if (source.config == Bitmap.Config.HARDWARE) {
             source.copy(Bitmap.Config.ARGB_8888, false) ?: source
         } else {
             source
@@ -583,7 +550,6 @@ private val PlaceholderBgVideo = Color(0xFF000000)
 @Composable
 fun MediaThumbnail(
     uriString: String?,
-    albumId: Long? = null,
     isVideo: Boolean = false,
     size: Dp = 52.dp,
     cornerRadius: Dp = 10.dp,
@@ -592,13 +558,13 @@ fun MediaThumbnail(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val cacheKey = remember(uriString, albumId, isVideo, highResolution, fallbackUriString) {
+    val cacheKey = remember(uriString, isVideo, highResolution, fallbackUriString) {
         if (uriString.isNullOrBlank()) ""
-        else FastThumbnailEngine.makeKey(uriString, albumId, isVideo, highResolution, fallbackUriString)
+        else FastThumbnailEngine.makeKey(uriString, isVideo, highResolution, fallbackUriString)
     }
-    val previewKey = remember(uriString, albumId, isVideo, highResolution, fallbackUriString) {
+    val previewKey = remember(uriString, isVideo, highResolution, fallbackUriString) {
         if (!highResolution || uriString.isNullOrBlank()) ""
-        else FastThumbnailEngine.makeKey(uriString, albumId, isVideo, large = false, fallbackUriString = fallbackUriString)
+        else FastThumbnailEngine.makeKey(uriString, isVideo, large = false, fallbackUriString = fallbackUriString)
     }
 
     val initialFromMemory = remember(cacheKey, previewKey) {
@@ -620,7 +586,6 @@ fun MediaThumbnail(
             context = context,
             key = cacheKey,
             uriString = uriString,
-            albumId = albumId,
             isVideo = isVideo,
             large = highResolution,
             fallbackUriString = fallbackUriString
