@@ -34,7 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextPrimary
@@ -84,22 +84,22 @@ fun SlimTopSearchBar(
         label = "favBtnTint"
     )
     val gridBg by animateColorAsState(
-        targetValue = if (isDenseGridMode) AccentCyan.copy(alpha = 0.20f) else BgDark,
+        targetValue = if (isDenseGridMode) AccentBlue.copy(alpha = 0.20f) else BgDark,
         animationSpec = tween(160),
         label = "gridBtnBg"
     )
     val gridBorder by animateColorAsState(
-        targetValue = if (isDenseGridMode) AccentCyan else SurfaceHairline,
+        targetValue = if (isDenseGridMode) AccentBlue else SurfaceHairline,
         animationSpec = tween(160),
         label = "gridBtnBorder"
     )
     val gridContent by animateColorAsState(
-        targetValue = if (isDenseGridMode) AccentCyan else TextPrimary,
+        targetValue = if (isDenseGridMode) AccentBlue else TextPrimary,
         animationSpec = tween(160),
         label = "gridBtnContent"
     )
     val hiddenTint by animateColorAsState(
-        targetValue = if (hasHiddenItems) AccentCyan else TextSecondary,
+        targetValue = if (hasHiddenItems) AccentBlue else TextSecondary,
         animationSpec = tween(160),
         label = "hiddenBtnTint"
     )
@@ -131,7 +131,7 @@ fun SlimTopSearchBar(
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = "検索",
-                    tint = AccentCyan,
+                    tint = AccentBlue,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(5.dp))
@@ -171,8 +171,8 @@ fun SlimTopSearchBar(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(if (hasHiddenItems) AccentCyan.copy(alpha = 0.14f) else BgDark)
-                .border(0.5.dp, if (hasHiddenItems) AccentCyan.copy(alpha = 0.55f) else SurfaceHairline, CircleShape)
+                .background(if (hasHiddenItems) AccentBlue.copy(alpha = 0.14f) else BgDark)
+                .border(0.5.dp, if (hasHiddenItems) AccentBlue.copy(alpha = 0.55f) else SurfaceHairline, CircleShape)
                 .clickable(onClick = onOpenHiddenManager),
             contentAlignment = Alignment.Center
         ) {
@@ -216,7 +216,7 @@ fun SlimTopSearchBar(
             Icon(
                 imageVector = Icons.Rounded.Settings,
                 contentDescription = "設定",
-                tint = AccentCyan,
+                tint = AccentBlue,
                 modifier = Modifier.size(19.dp)
             )
         }

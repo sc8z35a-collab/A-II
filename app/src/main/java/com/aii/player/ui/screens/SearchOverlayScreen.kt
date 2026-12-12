@@ -58,7 +58,7 @@ import com.aii.player.data.model.TrackKind
 import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.components.MediaThumbnail
 import com.aii.player.ui.components.buildHighlightedText
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceDark
 import com.aii.player.ui.theme.SurfaceHairline
@@ -167,7 +167,7 @@ fun SearchOverlayScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "戻る",
-                    tint = AccentCyan,
+                    tint = AccentBlue,
                     modifier = Modifier.size(21.dp)
                 )
             }
@@ -189,7 +189,7 @@ fun SearchOverlayScreen(
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = AccentCyan,
+                    tint = AccentBlue,
                     modifier = Modifier.size(17.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -209,7 +209,7 @@ fun SearchOverlayScreen(
                         onValueChange = onQueryChange,
                         singleLine = true,
                         textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
-                        cursorBrush = SolidColor(AccentCyan),
+                        cursorBrush = SolidColor(AccentBlue),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
                             onSearch = {
@@ -271,7 +271,7 @@ fun SearchOverlayScreen(
                         Icon(
                             imageVector = Icons.Rounded.History,
                             contentDescription = null,
-                            tint = AccentCyan,
+                            tint = AccentBlue,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -365,7 +365,6 @@ fun SearchOverlayScreen(
                                 if (showThumb) {
                                     MediaThumbnail(
                                         uriString = track.thumbnailUri,
-                                        albumId = track.thumbnailAlbumId,
                                         isVideo = track.isVideoThumbnail,
                                         size = 46.dp,
                                         cornerRadius = 9.dp,

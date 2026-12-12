@@ -23,12 +23,15 @@ data class AudioSignalPathState(
     val playerVolumeGain: Float = 1.0f,
     val playbackSpeed: Float = 1.0f,
     val playbackPitch: Float = 1.0f,
-    val audioProcessorCount: Int = 0,
+    /** Real measured AudioProcessor count reported by LosslessRenderersFactory (-1 until built). */
+    val audioProcessorCount: Int = -1,
     val outputDeviceName: String = "-",
     val outputDeviceType: String = "-",
+    val routingSourceLabel: String = "-",
     val systemOutputSampleRateHz: Int = 0,
     val systemFramesPerBuffer: Int = 0,
-    val usbBitPerfectSupported: Boolean? = null
+    val usbBitPerfectSupported: Boolean? = null,
+    val usbBitPerfectApplied: Boolean? = null
 ) {
     val isStrictPassthroughValid: Boolean
         get() = audioProcessorCount == 0 &&
@@ -72,6 +75,7 @@ data class PipelineVerificationReport(
     val deviceModel: String,
     val androidRelease: String,
     val sdkInt: Int,
+    val verifiedPipelinePath: String,
     val audioProcessorCount: Int,
     val playerGain: Float,
     val playbackSpeed: Float,
@@ -92,6 +96,7 @@ data class PipelineVerificationReport(
 
     fun toPlainTextReport(): String = buildString {
         appendLine("A-II Player | $deviceManufacturer $deviceModel | Android $androidRelease (API $sdkInt)")
+        appendLine("Path=$verifiedPipelinePath")
         appendLine("DSP=$audioProcessorCount Gain=${String.format("%.4f", playerGain)} Speed=${String.format("%.2fx", playbackSpeed)}")
         for (r in results) {
             appendLine("${r.testLabel}: ${if (r.isBitExact) "PASS" else "FAIL"} | BitMatch=${String.format("%.6f%%", r.bitMatchPercent)} | MaxErr=${r.maxAbsErrorLsb}LSB | Null=${r.formattedNullResidual()} | r=${String.format("%.9f", r.pearsonCorrelation)} | SHA256=${if (r.sha256Matched) "MATCH" else "DIFF"}")

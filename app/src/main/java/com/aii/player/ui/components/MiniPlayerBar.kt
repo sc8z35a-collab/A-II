@@ -55,7 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aii.player.data.model.LibraryTrack
 import com.aii.player.data.model.PlaybackMode
 import com.aii.player.playback.PlaybackAnchor
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceHairline
@@ -76,7 +76,7 @@ private enum class MiniDragAxis {
 }
 
 /**
- * Silky 120FPS minimized audio bar:
+ * Frame-synced minimized audio bar:
  * - Horizontal drag tracks the finger 1:1 with live adjacent track carousel previews:
  *   swipe RIGHT -> previous track, swipe LEFT -> next track, velocity-matched glide with 0 skipped frames.
  * - Vertical drag UP tracks the finger 1:1 to smoothly pull open the fullscreen player sheet.
@@ -322,13 +322,13 @@ fun MiniPlayerBar(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) "一時停止" else "再生",
-                        tint = AccentCyan
+                        tint = AccentBlue
                     )
                 }
             }
             SmoothMiniProgressLine(
                 playbackAnchorFlow = playbackAnchorFlow,
-                color = if (mode == PlaybackMode.VIDEO || track.audioItem == null) VideoRed else AccentCyan
+                color = if (mode == PlaybackMode.VIDEO || track.audioItem == null) VideoRed else AccentBlue
             )
         }
     }
@@ -353,7 +353,6 @@ private fun MiniTrackRowContent(
         if (renderThumb) {
             MediaThumbnail(
                 uriString = track.uriForMode(if (showVideoThumb) PlaybackMode.VIDEO else PlaybackMode.AUDIO),
-                albumId = track.audioItem?.albumId,
                 isVideo = showVideoThumb,
                 size = 40.dp,
                 cornerRadius = 8.dp,

@@ -133,7 +133,7 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val result = ArrayList<MediaPair>()
         readableDatabase.query(
             "media_pairs",
-            arrayOf("audio_uri", "video_uri", "video_offset_ms", "custom_title", "updated_at"),
+            arrayOf("audio_uri", "video_uri", "video_offset_ms", "custom_title"),
             null,
             null,
             null,
@@ -146,8 +146,7 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
                         audioUri = cursor.getString(0),
                         videoUri = cursor.getString(1),
                         videoOffsetMs = cursor.getLong(2),
-                        customTitle = if (cursor.isNull(3)) null else cursor.getString(3),
-                        updatedAtMs = cursor.getLong(4)
+                        customTitle = if (cursor.isNull(3)) null else cursor.getString(3)
                     )
                 )
             }
@@ -208,10 +207,6 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     fun deletePairByAudioUri(audioUri: String) {
         writableDatabase.delete("media_pairs", "audio_uri = ?", arrayOf(audioUri))
-    }
-
-    fun deletePairByVideoUri(videoUri: String) {
-        writableDatabase.delete("media_pairs", "video_uri = ?", arrayOf(videoUri))
     }
 
     // --- Search history (strictly capped at 10 newest entries) ---

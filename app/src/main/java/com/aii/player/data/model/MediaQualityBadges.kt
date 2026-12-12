@@ -1,6 +1,7 @@
 package com.aii.player.data.model
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -22,9 +23,11 @@ data class MediaQualityBadges(
 }
 
 /**
- * Evaluates live video resolution & audio bitrate quality badges:
+ * Evaluates live video resolution & audio quality badges:
  * - HI RES: video resolution >= 2K (long edge >= 2048px OR short edge >= 1440px)
- * - HI AUDIO: audio bitrate >= 270 kbps (270,000 bps) or lossless/raw PCM >= 270 kbps
+ * - HI AUDIO: audio bitrate >= 270 kbps (270,000 bps), verified from explicit container bitrate,
+ *   computed uncompressed PCM rate (sampleRate * channels * bitDepth >= 270 kbps), or packet sampling.
+ *   Never blindly grants HI AUDIO to low-rate lossless files (e.g. 8 kHz mono WAV/FLAC).
  */
 @OptIn(UnstableApi::class)
 object MediaQualityClassifier {
@@ -50,6 +53,22 @@ object MediaQualityClassifier {
         return longEdge >= HI_RES_MIN_LONG_EDGE_PX || shortEdge >= HI_RES_MIN_SHORT_EDGE_PX
     }
 
+    fun computeUncompressedPcmBitrateBps(
+        sampleRateHz: Int,
+        channelCount: Int,
+        pcmEncoding: Int = Format.NO_VALUE
+    ): Long {
+        if (sampleRateHz <= 0 || channelCount <= 0) return 0L
+        val bits = when (pcmEncoding) {
+            C.ENCODING_PCM_8BIT -> 8L
+            C.ENCODING_PCM_16BIT -> 16L
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24L
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32L
+            else -> 16L
+        }
+        return sampleRateHz.toLong() * channelCount.toLong() * bits
+    }
+
     fun isHiAudioBitrate(
         bitrateBps: Int,
         averageBitrateBps: Int = Format.NO_VALUE,
@@ -68,19 +87,13 @@ object MediaQualityClassifier {
         if (reported > 0) return false
 
         val normMime = mimeType?.trim()?.lowercase().orEmpty()
-        if (normMime == "audio/raw" && sampleRateHz > 0 && channelCount > 0) {
-            val bits = when (pcmEncoding) {
-                C.ENCODING_PCM_8BIT -> 8
-                C.ENCODING_PCM_16BIT -> 16
-                C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
-                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
-                else -> 16
+        if (normMime == "audio/raw" || normMime in LOSSLESS_AUDIO_MIMES) {
+            val computed = computeUncompressedPcmBitrateBps(sampleRateHz, channelCount, pcmEncoding)
+            if (computed > 0L) {
+                return computed >= HI_AUDIO_MIN_BITRATE_BPS
             }
-            val computed = sampleRateHz.toLong() * channelCount.toLong() * bits.toLong()
-            return computed >= HI_AUDIO_MIN_BITRATE_BPS
         }
-
-        return normMime in LOSSLESS_AUDIO_MIMES
+        return false
     }
 
     data class TrackInspection(
@@ -95,11 +108,15 @@ object MediaQualityClassifier {
         val audioPcmEncoding: Int = Format.NO_VALUE
     ) {
         val hasAudioBitrateInfo: Boolean
-            get() = audioBitrateBps > 0 ||
-                audioAverageBitrateBps > 0 ||
-                audioPeakBitrateBps > 0 ||
-                audioMimeType?.lowercase() in LOSSLESS_AUDIO_MIMES ||
-                (audioMimeType?.lowercase() == "audio/raw" && audioSampleRateHz > 0 && audioChannelCount > 0)
+            get() {
+                if (audioBitrateBps > 0 || audioAverageBitrateBps > 0 || audioPeakBitrateBps > 0) {
+                    return true
+                }
+                val normMime = audioMimeType?.trim()?.lowercase().orEmpty()
+                return (normMime == "audio/raw" || normMime in LOSSLESS_AUDIO_MIMES) &&
+                    audioSampleRateHz > 0 &&
+                    audioChannelCount > 0
+            }
 
         fun toBadges(fallbackWidth: Int = 0, fallbackHeight: Int = 0): MediaQualityBadges {
             val w = if (videoWidth > 0) videoWidth else fallbackWidth
@@ -169,9 +186,9 @@ object MediaQualityClassifier {
     }
 
     /**
-     * Lightweight background probe for containers (e.g. VBR Opus/AAC inside MKV/WebM) whose
-     * header omits explicit audio bitrate metadata. Reads track format or samples ~1.5s of
-     * compressed audio packet sizes without decoding.
+     * Background probe for containers whose header omits explicit audio bitrate metadata.
+     * Reads KEY_BIT_RATE, computes uncompressed PCM rate from real sampleRate/channels/encoding
+     * for lossless formats, or samples up to ~2s of compressed packets.
      */
     suspend fun probeAudioBitrateBps(context: Context, uriString: String): Int = withContext(Dispatchers.IO) {
         if (uriString.isBlank()) return@withContext 0
@@ -208,11 +225,34 @@ object MediaQualityClassifier {
             }
 
             val mime = audioFormat.getString(MediaFormat.KEY_MIME)?.lowercase().orEmpty()
-            if (mime in LOSSLESS_AUDIO_MIMES) {
-                return@withContext HI_AUDIO_MIN_BITRATE_BPS
+            if (mime == "audio/raw" || mime in LOSSLESS_AUDIO_MIMES) {
+                val sr = if (audioFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                } else {
+                    0
+                }
+                val ch = if (audioFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                } else {
+                    0
+                }
+                val enc = if (audioFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    when (audioFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)) {
+                        AudioFormat.ENCODING_PCM_8BIT -> C.ENCODING_PCM_8BIT
+                        AudioFormat.ENCODING_PCM_24BIT_PACKED -> C.ENCODING_PCM_24BIT
+                        AudioFormat.ENCODING_PCM_32BIT -> C.ENCODING_PCM_32BIT
+                        AudioFormat.ENCODING_PCM_FLOAT -> C.ENCODING_PCM_FLOAT
+                        else -> C.ENCODING_PCM_16BIT
+                    }
+                } else {
+                    C.ENCODING_PCM_16BIT
+                }
+                val computed = computeUncompressedPcmBitrateBps(sr, ch, enc)
+                if (computed > 0L) {
+                    return@withContext computed.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                }
             }
 
-            // Sample up to ~2 seconds of compressed audio packet sizes (no decoding, <2ms on flash)
             extractor.selectTrack(audioTrackIndex)
             var firstPtsUs = -1L
             var lastPtsUs = -1L

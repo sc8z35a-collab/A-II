@@ -42,7 +42,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Timestamp anchor for zero-IPC 120FPS smooth client-side progress bar interpolation.
+ * Timestamp anchor for smooth client-side progress bar interpolation without high-frequency IPC.
  */
 @Immutable
 data class PlaybackAnchor(
@@ -54,12 +54,11 @@ data class PlaybackAnchor(
 
 /**
  * Coordinates MediaController <-> PlaybackService with:
- * - Zero audio dropouts on foreground <-> background transitions
- * - Closed-loop phase-locked paired Audio <-> Video handoff with instant post-swap surface rebind
- * - Chronological playback history stack so Previous always returns to the actually previously played
- *   video/song while Next always advances to the next video/song in the active queue
- * - Resilient self-healing service binding + direct lossless ExoPlayer fallback
- * - Low-power 1Hz anchor sync + zero-idle suspension when paused or backgrounded
+ * - Offset-aware paired Audio <-> Video handoff via PlaybackService
+ * - Real shuffle-aware next/previous queue resolution and adjacent previews
+ * - Chronological playback history stack for Previous
+ * - Immediate purge of both device-deleted AND user-hidden items from active playback & queue
+ * - Direct local ExoPlayer fallback if MediaController binding exceeds timeout
  */
 @OptIn(UnstableApi::class)
 class PlaybackCoordinator(private val context: Context) {
@@ -269,7 +268,12 @@ class PlaybackCoordinator(private val context: Context) {
         val fallbackW = if (mode == PlaybackMode.VIDEO && v != null) v.width else 0
         val fallbackH = if (mode == PlaybackMode.VIDEO && v != null) v.height else 0
         val inspection = MediaQualityClassifier.inspectTracks(tracks)
-        val badges = inspection.toBadges(fallbackWidth = fallbackW, fallbackHeight = fallbackH)
+        val rawBadges = inspection.toBadges(fallbackWidth = fallbackW, fallbackHeight = fallbackH)
+        val badges = if (mode == PlaybackMode.VIDEO) {
+            rawBadges
+        } else {
+            rawBadges.copy(isHiRes = false)
+        }
         _qualityBadges.value = badges
 
         if (!inspection.hasAudioBitrateInfo && track != null) {
@@ -450,7 +454,7 @@ class PlaybackCoordinator(private val context: Context) {
         fallbackConnectJob = scope.launch {
             delay(SERVICE_CONNECT_FALLBACK_MS)
             if (controller?.isConnected != true && pendingPlayRequest != null) {
-                Log.w(TAG, "MediaController connect exceeded ${SERVICE_CONNECT_FALLBACK_MS}ms; activating local lossless fallback")
+                Log.w(TAG, "MediaController connect exceeded ${SERVICE_CONNECT_FALLBACK_MS}ms; activating local fallback")
                 activateFallbackForPendingRequest()
             }
         }
@@ -608,11 +612,10 @@ class PlaybackCoordinator(private val context: Context) {
     }
 
     /**
-     * Seamless zero-dropout, zero-rewind switch between Audio and Video:
-     * - Paired track: delegates to PlaybackService closed-loop phase-locked handoff, and triggers
-     *   exact post-swap TextureView rebind the instant the service resolves its SessionResult future.
-     * - Standalone labeled video: merely attaches/detaches TextureView surface in UI while leaving
-     *   AudioTrack 100% untouched (0ms gap, 0ms drift).
+     * Switches between Audio and Video while applying the pair's configured [LibraryTrack.videoOffsetMs]:
+     * - Paired track: sends [PlaybackService.EXTRA_OFFSET_MS] to PlaybackService for closed-loop handoff
+     *   (or applies [SyncPositionCalculator] in both directions on the local fallback player).
+     * - Standalone labeled video: toggles video surface presentation while audio keeps running untouched.
      */
     fun switchMode(targetMode: PlaybackMode) {
         val p = activePlayer ?: return
@@ -633,6 +636,7 @@ class PlaybackCoordinator(private val context: Context) {
         }
 
         if (track.isPaired) {
+            val toVideo = resolvedTarget == PlaybackMode.VIDEO
             if (p is MediaController && p.isConnected) {
                 val args = Bundle().apply {
                     putString(PlaybackService.EXTRA_TARGET_URI, track.uriForMode(resolvedTarget))
@@ -640,19 +644,21 @@ class PlaybackCoordinator(private val context: Context) {
                     putString(PlaybackService.EXTRA_TARGET_TITLE, track.title)
                     putString(PlaybackService.EXTRA_TARGET_SUBTITLE, track.subtitle)
                     putString(PlaybackService.EXTRA_TARGET_MODE, resolvedTarget.name)
-                    putString(PlaybackService.EXTRA_TARGET_TRACK_KIND, track.kind.name)
-                    putLong(PlaybackService.EXTRA_OFFSET_MS, 0L)
-                    putBoolean(PlaybackService.EXTRA_TO_VIDEO, resolvedTarget == PlaybackMode.VIDEO)
+                    putLong(PlaybackService.EXTRA_OFFSET_MS, track.videoOffsetMs)
+                    putBoolean(PlaybackService.EXTRA_TO_VIDEO, toVideo)
                     putLong(PlaybackService.EXTRA_TARGET_DURATION_MS, track.durationForMode(resolvedTarget))
                 }
                 val future = p.sendCustomCommand(
                     SessionCommand(PlaybackService.ACTION_SEAMLESS_SWITCH, Bundle.EMPTY),
                     args
                 )
-                // Rebind TextureView at the EXACT moment PlaybackService completes the phase-locked swap
                 future.addListener(
                     {
-                        if (_currentMode.value == PlaybackMode.VIDEO) {
+                        val result = runCatching { future.get() }.getOrNull()
+                        val surfaceTransferred = result?.extras
+                            ?.getBoolean(PlaybackService.EXTRA_SURFACE_TRANSFERRED, false)
+                            ?: false
+                        if (_currentMode.value == PlaybackMode.VIDEO && !surfaceTransferred) {
                             _videoSurfaceRebindNonce.value = _videoSurfaceRebindNonce.value + 1
                         }
                         syncAnchorNow()
@@ -666,7 +672,11 @@ class PlaybackCoordinator(private val context: Context) {
                     val wasPlaying = p.playWhenReady && p.playbackState != Player.STATE_ENDED
                     val curPos = p.currentPosition.coerceAtLeast(0L)
                     val targetDur = track.durationForMode(resolvedTarget)
-                    val targetPos = SyncPositionCalculator.audioToVideoPositionMs(curPos, 0L, targetDur)
+                    val targetPos = if (toVideo) {
+                        SyncPositionCalculator.audioToVideoPositionMs(curPos, track.videoOffsetMs, targetDur)
+                    } else {
+                        SyncPositionCalculator.videoToAudioPositionMs(curPos, track.videoOffsetMs, targetDur)
+                    }
                     val replacement = buildMediaItem(track, resolvedTarget)
                     val queueCopy = List(count) { i ->
                         if (i == currentIdx) replacement else p.getMediaItemAt(i)
@@ -676,7 +686,7 @@ class PlaybackCoordinator(private val context: Context) {
                     p.setMediaItems(queueCopy, currentIdx, targetPos)
                     p.prepare()
                     if (wasPlaying) p.play() else p.pause()
-                    if (resolvedTarget == PlaybackMode.VIDEO) {
+                    if (toVideo) {
                         _videoSurfaceRebindNonce.value = _videoSurfaceRebindNonce.value + 1
                     }
                 }
@@ -691,54 +701,48 @@ class PlaybackCoordinator(private val context: Context) {
         syncAnchorNow()
     }
 
-    fun syncUpdatedTracks(updatedTracks: List<LibraryTrack>) {
-        syncMediaLibrary(
-            updatedTracks = updatedTracks,
-            existingAudioUris = null,
-            existingVideoUris = null,
-            purgedUris = emptySet()
-        )
-    }
-
     /**
-     * Reconciles active queue, playback history stack, and currently playing track against the
-     * latest device media scan & link state:
-     * - Purges any deleted video/audio completely from activeQueue, playHistoryStack, and overrides
-     * - If a paired track's linked video was deleted while its audio still exists, immediately
-     *   reverts that track to AUDIO_ONLY (and switches active playback from VIDEO -> AUDIO)
-     * - If the currently playing media itself was deleted, stops & clears playback cleanly
+     * Reconciles active queue, playback history stack, and currently playing track against both
+     * device media existence AND app-local hidden URIs:
+     * - Purges deleted media AND newly hidden media from normal active playback, queue, and history
+     *   (explicitly launched hidden playback tracks prefixed with `hidden_` remain playable).
+     * - If a paired track's linked video disappeared or was hidden while audio stays visible,
+     *   reverts that track to AUDIO_ONLY cleanly.
      */
     fun syncMediaLibrary(
         updatedTracks: List<LibraryTrack>,
         existingAudioUris: Set<String>?,
         existingVideoUris: Set<String>?,
-        purgedUris: Set<String> = emptySet()
+        purgedUris: Set<String> = emptySet(),
+        hiddenUris: Set<String> = emptySet()
     ) {
         val byId = updatedTracks.associateBy { it.trackId }
         val byAudioUri = updatedTracks.mapNotNull { t -> t.audioItem?.uriString?.let { it to t } }.toMap()
         val byVideoUri = updatedTracks.mapNotNull { t -> t.videoItem?.uriString?.let { it to t } }.toMap()
 
-        fun isAudioAlive(uri: String): Boolean {
+        fun isAudioAvailable(uri: String, allowHidden: Boolean): Boolean {
             if (uri in purgedUris) return false
+            if (!allowHidden && uri in hiddenUris) return false
             return existingAudioUris == null || uri in existingAudioUris
         }
 
-        fun isVideoAlive(uri: String): Boolean {
+        fun isVideoAvailable(uri: String, allowHidden: Boolean): Boolean {
             if (uri in purgedUris) return false
+            if (!allowHidden && uri in hiddenUris) return false
             return existingVideoUris == null || uri in existingVideoUris
         }
 
         fun reconcileTrack(old: LibraryTrack): LibraryTrack? {
+            val allowHidden = old.trackId.startsWith("hidden_")
             val audio = old.audioItem
             val video = old.videoItem
-            val audioAlive = audio != null && isAudioAlive(audio.uriString)
-            val videoAlive = video != null && isVideoAlive(video.uriString)
+            val audioAlive = audio != null && isAudioAvailable(audio.uriString, allowHidden)
+            val videoAlive = video != null && isVideoAvailable(video.uriString, allowHidden)
 
             if (!audioAlive && !videoAlive) return null
 
             if (audio != null && audioAlive && video != null && !videoAlive) {
-                // Paired video was deleted -> force-unlink back to pure AUDIO_ONLY
-                return byAudioUri[audio.uriString]?.takeIf { !it.hasVideo || isVideoAlive(it.videoItem!!.uriString) }
+                return byAudioUri[audio.uriString]?.takeIf { !it.hasVideo || isVideoAvailable(it.videoItem!!.uriString, allowHidden) }
                     ?: LibraryTrack(
                         trackId = "audio:${audio.uriString}",
                         title = audio.title,
@@ -767,18 +771,27 @@ class PlaybackCoordinator(private val context: Context) {
                     )
             }
 
+            if (allowHidden) return old
+
             val candidate = byId[old.trackId]
                 ?: audio?.uriString?.let { byAudioUri[it] }
                 ?: video?.uriString?.let { byVideoUri[it] }
                 ?: old
-            val candAudioAlive = candidate.audioItem == null || isAudioAlive(candidate.audioItem.uriString)
-            val candVideoAlive = candidate.videoItem == null || isVideoAlive(candidate.videoItem.uriString)
+            val candAudioAlive = candidate.audioItem == null || isAudioAvailable(candidate.audioItem.uriString, allowHidden = false)
+            val candVideoAlive = candidate.videoItem == null || isVideoAvailable(candidate.videoItem.uriString, allowHidden = false)
             return if (candAudioAlive && candVideoAlive) candidate else old
         }
 
-        activeQueue = activeQueue.mapNotNull(::reconcileTrack)
+        val previousQueueSize = activeQueue.size
+        val survivedTrackIds = HashSet<String>()
+        val nextQueue = ArrayList<LibraryTrack>(activeQueue.size)
+        for (old in activeQueue) {
+            val reconciled = reconcileTrack(old) ?: continue
+            nextQueue.add(reconciled)
+            survivedTrackIds.add(reconciled.trackId)
+        }
+        activeQueue = nextQueue
 
-        // Purge deleted entries from playHistoryStack as well
         if (playHistoryStack.isNotEmpty()) {
             val reconciledHistory = ArrayList<PlaybackHistoryEntry>(playHistoryStack.size)
             for (entry in playHistoryStack) {
@@ -809,7 +822,6 @@ class PlaybackCoordinator(private val context: Context) {
         if (current != null) {
             val refreshed = reconcileTrack(current)
             if (refreshed == null) {
-                // Currently active track was deleted from device -> stop & clear completely
                 activePlayer?.let { p ->
                     runCatching {
                         p.stop()
@@ -828,10 +840,22 @@ class PlaybackCoordinator(private val context: Context) {
                 currentQueueIndex = activeQueue.indexOfFirst { it.trackId == refreshed.trackId }
                     .takeIf { it >= 0 } ?: currentQueueIndex.coerceIn(-1, activeQueue.lastIndex)
 
+                // Prune removed/hidden non-current items from the live player playlist as well
+                if (activeQueue.size < previousQueueSize) {
+                    val p = activePlayer
+                    if (p != null && p.mediaItemCount > 0) {
+                        for (i in p.mediaItemCount - 1 downTo 0) {
+                            val itemId = p.getMediaItemAt(i).mediaId
+                            if (itemId != refreshed.trackId && itemId !in survivedTrackIds) {
+                                runCatching { p.removeMediaItem(i) }
+                            }
+                        }
+                    }
+                }
+
                 if (lostVideo) {
                     _currentMode.value = PlaybackMode.AUDIO
                     trackModeOverrides[refreshed.trackId] = PlaybackMode.AUDIO
-                    // If the player was streaming the deleted video URI, seamlessly re-bind to surviving audio URI
                     val p = activePlayer
                     if (p != null) {
                         val pos = p.currentPosition.coerceAtLeast(0L)
@@ -873,8 +897,8 @@ class PlaybackCoordinator(private val context: Context) {
     }
 
     /**
-     * Advances to the NEXT track/video in the active queue and automatically resumes playback
-     * even when paused, recording the departed track in the playback history stack.
+     * Advances to the NEXT track/video in the active queue (honoring shuffle mode when enabled)
+     * and automatically resumes playback, recording the departed track in the playback history stack.
      */
     fun skipNext() {
         val p = activePlayer ?: return
@@ -886,8 +910,11 @@ class PlaybackCoordinator(private val context: Context) {
         suppressNextTransitionHistoryPush = true
 
         enforceLosslessParameters(p)
-        if (nextIdx < p.mediaItemCount) {
-            p.seekTo(nextIdx, 0L)
+        val targetPlayerIdx = (0 until p.mediaItemCount).firstOrNull { idx ->
+            p.getMediaItemAt(idx).mediaId == nextTrack.trackId
+        }
+        if (targetPlayerIdx != null) {
+            p.seekTo(targetPlayerIdx, 0L)
             p.prepare()
             p.play()
             applyOptimisticIndex(nextIdx)
@@ -904,27 +931,33 @@ class PlaybackCoordinator(private val context: Context) {
     }
 
     /**
-     * Returns to the ACTUALLY PREVIOUSLY PLAYED video/song from the playback history stack
-     * (never merely resetting the current track to 0:00 when a previous item exists),
-     * falling back to queue index - 1 only if history is empty, and automatically resumes playback.
+     * Returns to the previously played item from the playback history stack,
+     * falling back to previous queue index (shuffle-aware) when history is empty.
      */
     fun skipPrevious() {
         val prevEntry = if (playHistoryStack.isNotEmpty()) playHistoryStack.removeLast() else null
         if (prevEntry != null) {
             val p = activePlayer
-            val sameQueue = prevEntry.queue === activeQueue &&
+            val targetPlayerIdx = if (
+                prevEntry.queue === activeQueue &&
                 prevEntry.index in activeQueue.indices &&
                 p != null &&
-                p.mediaItemCount == activeQueue.size &&
                 prevEntry.mode == resolveAllowedMode(
                     prevEntry.track,
                     trackModeOverrides[prevEntry.track.trackId] ?: activeQueueDefaultMode ?: defaultModeFor(prevEntry.track)
                 )
+            ) {
+                (0 until p.mediaItemCount).firstOrNull { idx ->
+                    p.getMediaItemAt(idx).mediaId == prevEntry.track.trackId
+                }
+            } else {
+                null
+            }
 
-            if (sameQueue) {
+            if (targetPlayerIdx != null && p != null) {
                 suppressNextTransitionHistoryPush = true
-                enforceLosslessParameters(p!!)
-                p.seekTo(prevEntry.index, 0L)
+                enforceLosslessParameters(p)
+                p.seekTo(targetPlayerIdx, 0L)
                 p.prepare()
                 p.play()
                 applyOptimisticIndex(prevEntry.index, forcedMode = prevEntry.mode)
@@ -944,9 +977,15 @@ class PlaybackCoordinator(private val context: Context) {
         val p = activePlayer ?: return
         enforceLosslessParameters(p)
         val fallbackPrevIdx = resolveQueuePreviousIndex(p)
-        if (fallbackPrevIdx != null && fallbackPrevIdx in activeQueue.indices && fallbackPrevIdx < p.mediaItemCount) {
+        val fallbackTrack = fallbackPrevIdx?.let { activeQueue.getOrNull(it) }
+        val fallbackPlayerIdx = fallbackTrack?.let { target ->
+            (0 until p.mediaItemCount).firstOrNull { idx ->
+                p.getMediaItemAt(idx).mediaId == target.trackId
+            }
+        }
+        if (fallbackPrevIdx != null && fallbackPlayerIdx != null) {
             suppressNextTransitionHistoryPush = true
-            p.seekTo(fallbackPrevIdx, 0L)
+            p.seekTo(fallbackPlayerIdx, 0L)
             p.prepare()
             p.play()
             applyOptimisticIndex(fallbackPrevIdx)
@@ -963,17 +1002,14 @@ class PlaybackCoordinator(private val context: Context) {
         activePlayer?.pause()
     }
 
-    fun currentPositionMs(): Long {
-        return activePlayer?.currentPosition?.coerceAtLeast(0L) ?: _playbackAnchor.value.positionMs
-    }
-
-    fun setRepeatMode(mode: Int) {
-        _repeatMode.value = mode
-        activePlayer?.repeatMode = mode
-    }
-
     private fun resolveNextQueueIndex(p: Player?): Int? {
         if (activeQueue.size <= 1) return null
+        if (p != null && p.shuffleModeEnabled && p.mediaItemCount == activeQueue.size) {
+            val shuffledNext = p.nextMediaItemIndex
+            if (shuffledNext != C.INDEX_UNSET && shuffledNext in activeQueue.indices) {
+                return shuffledNext
+            }
+        }
         val curIdx = currentQueueIndex.takeIf { it in activeQueue.indices }
             ?: p?.currentMediaItemIndex?.takeIf { it in activeQueue.indices }
             ?: return null
@@ -986,6 +1022,12 @@ class PlaybackCoordinator(private val context: Context) {
 
     private fun resolveQueuePreviousIndex(p: Player?): Int? {
         if (activeQueue.size <= 1) return null
+        if (p != null && p.shuffleModeEnabled && p.mediaItemCount == activeQueue.size) {
+            val shuffledPrev = p.previousMediaItemIndex
+            if (shuffledPrev != C.INDEX_UNSET && shuffledPrev in activeQueue.indices) {
+                return shuffledPrev
+            }
+        }
         val curIdx = currentQueueIndex.takeIf { it in activeQueue.indices }
             ?: p?.currentMediaItemIndex?.takeIf { it in activeQueue.indices }
             ?: return null
@@ -1028,21 +1070,27 @@ class PlaybackCoordinator(private val context: Context) {
             ?: p?.currentMediaItemIndex?.takeIf { it in queue.indices }
             ?: -1
 
+        val usePlayerShuffle = p != null && p.shuffleModeEnabled && p.mediaItemCount == queue.size && explicitIndex == null
         val repeatAll = (p?.repeatMode ?: _repeatMode.value) == Player.REPEAT_MODE_ALL
-        val queuePrev = if (queue.size > 1 && curIdx in queue.indices) {
+
+        val queuePrev = if (usePlayerShuffle) {
+            p!!.previousMediaItemIndex.takeIf { it != C.INDEX_UNSET && it in queue.indices }?.let { queue[it] }
+        } else if (queue.size > 1 && curIdx in queue.indices) {
             val prevIdx = if (curIdx > 0) curIdx - 1 else if (repeatAll) queue.lastIndex else -1
             queue.getOrNull(prevIdx)
         } else {
             null
         }
-        val queueNext = if (queue.size > 1 && curIdx in queue.indices) {
+
+        val queueNext = if (usePlayerShuffle) {
+            p!!.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET && it in queue.indices }?.let { queue[it] }
+        } else if (queue.size > 1 && curIdx in queue.indices) {
             val nextIdx = if (curIdx < queue.lastIndex) curIdx + 1 else if (repeatAll) 0 else -1
             queue.getOrNull(nextIdx)
         } else {
             null
         }
 
-        // Previous carousel slot previews the ACTUALLY previously played video/song first!
         _previousTrack.value = playHistoryStack.lastOrNull()?.track ?: queuePrev
         _nextTrack.value = queueNext
     }
@@ -1055,11 +1103,16 @@ class PlaybackCoordinator(private val context: Context) {
             else -> Player.REPEAT_MODE_OFF
         }
         p.repeatMode = next
+        _repeatMode.value = next
+        updateAdjacentTracks()
     }
 
     fun toggleShuffle() {
         val p = activePlayer ?: return
-        p.shuffleModeEnabled = !p.shuffleModeEnabled
+        val next = !p.shuffleModeEnabled
+        p.shuffleModeEnabled = next
+        _shuffleEnabled.value = next
+        updateAdjacentTracks()
     }
 
     fun onAppBackgrounded() {
@@ -1148,7 +1201,6 @@ class PlaybackCoordinator(private val context: Context) {
         val uri = Uri.parse(track.uriForMode(mode))
         val extras = Bundle().apply {
             putString(PlaybackService.EXTRA_MODE_META, mode.name)
-            putString(PlaybackService.EXTRA_TRACK_KIND_META, track.kind.name)
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)

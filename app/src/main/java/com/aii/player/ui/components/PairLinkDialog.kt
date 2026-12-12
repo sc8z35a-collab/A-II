@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LinkOff
@@ -51,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,15 +74,16 @@ import com.aii.player.data.model.AudioItem
 import com.aii.player.data.model.LinkCandidate
 import com.aii.player.data.model.SmartLinkMatcher
 import com.aii.player.data.model.VideoItem
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceDark
 import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextPrimary
 import com.aii.player.ui.theme.TextSecondary
-import com.aii.player.ui.theme.VerifiedTeal
+import com.aii.player.ui.theme.VerifiedGreen
 import com.aii.player.ui.theme.VideoRed
+import kotlin.math.abs
 
 private enum class LinkPickerTab {
     AUDIO,
@@ -92,27 +95,45 @@ private val CompactChipShape = RoundedCornerShape(999.dp)
 private val CompactRowShape = RoundedCornerShape(10.dp)
 private val SheetTopShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
 private val SmallDialogShape = RoundedCornerShape(16.dp)
+private val SmallBadgeShape = RoundedCornerShape(4.dp)
+
+private const val MIN_PAIR_OFFSET_MS = -60_000L
+private const val MAX_PAIR_OFFSET_MS = 60_000L
+
+private fun formatOffsetSec(offsetMs: Long): String {
+    if (offsetMs == 0L) return "±0.0s"
+    val sign = if (offsetMs > 0L) "+" else "-"
+    val absMs = abs(offsetMs)
+    val sec = absMs / 1000L
+    val tenths = (absMs % 1000L) / 100L
+    return "$sign$sec.${tenths}s"
+}
 
 /**
- * Small centered popup shown on long-pressing an ALREADY LINKED song or video:
- * displays ONLY a compact unlink action ("リンク解除") + quick favorite toggle,
- * then immediately re-opens selection on unlink.
+ * Centered popup shown on long-pressing an already linked song or video:
+ * allows quick sync offset fine-tuning (calling updatePairOffset live), opening full edit,
+ * favorite toggle, or unlinking.
  */
 @Composable
 fun UnlinkConfirmDialog(
     title: String,
     isVideoSource: Boolean,
     isFavorite: Boolean,
+    currentOffsetMs: Long,
     onToggleFavorite: () -> Unit,
+    onUpdateOffset: (Long) -> Unit,
+    onEditPair: () -> Unit,
     onUnlink: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var offsetMs by remember(currentOffsetMs) { mutableLongStateOf(currentOffsetMs) }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = SmallDialogShape,
             color = BgDark,
             border = BorderStroke(0.75.dp, SurfaceHairline),
-            modifier = Modifier.widthIn(min = 216.dp, max = 276.dp)
+            modifier = Modifier.widthIn(min = 248.dp, max = 300.dp)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -143,32 +164,71 @@ fun UnlinkConfirmDialog(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                OffsetAdjustStrip(
+                    offsetMs = offsetMs,
+                    onOffsetChange = { next ->
+                        offsetMs = next
+                        onUpdateOffset(next)
+                    }
+                )
                 Spacer(modifier = Modifier.height(10.dp))
-                Button(
-                    onClick = onUnlink,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = VideoRed.copy(alpha = 0.20f),
-                        contentColor = VideoRed
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(36.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LinkOff,
-                        contentDescription = null,
-                        tint = VideoRed,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "リンク解除",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = VideoRed
-                    )
+                    Button(
+                        onClick = onEditPair,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AccentBlue.copy(alpha = 0.20f),
+                            contentColor = AccentBlue
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = null,
+                            tint = AccentBlue,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "編集",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentBlue
+                        )
+                    }
+                    Button(
+                        onClick = onUnlink,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VideoRed.copy(alpha = 0.20f),
+                            contentColor = VideoRed
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LinkOff,
+                            contentDescription = null,
+                            tint = VideoRed,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "解除",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = VideoRed
+                        )
+                    }
                 }
             }
         }
@@ -176,17 +236,17 @@ fun UnlinkConfirmDialog(
 }
 
 /**
- * Compact minimal OLED-black Audio <-> Video link sheet overlay:
- * - NO separate search bar or search button: tap the 曲 slot directly to search songs,
- *   or tap the 動画 slot directly to search videos inline!
- * - Pressing Back once clears active search or unsaved selection before closing
- * - Highlights search hits in vivid red via buildHighlightedText
- * - Respects showArtistName for both songs and videos
+ * Compact OLED-black Audio <-> Video link sheet overlay:
+ * - Direct tap-to-search slots for Song and Video
+ * - Displays SmartLinkMatcher recommendation badge ("一致候補") and duration delta (±X.Xs)
+ * - Allows setting real videoOffsetMs (video start offset relative to audio) and customTitle
  */
 @Composable
 fun PairLinkDialog(
     initialAudio: AudioItem? = null,
     initialVideo: VideoItem? = null,
+    initialOffsetMs: Long = 0L,
+    initialCustomTitle: String? = null,
     allAudios: List<AudioItem>,
     allVideos: List<VideoItem>,
     showArtistName: Boolean = true,
@@ -195,11 +255,17 @@ fun PairLinkDialog(
     onToggleFavorite: (() -> Unit)? = null,
     isVideoLabeledAsSong: Boolean = false,
     onToggleVideoSongLabel: ((videoUri: String, labeled: Boolean) -> Unit)? = null,
-    onConfirm: (audioUri: String, videoUri: String) -> Unit,
+    onConfirm: (audioUri: String, videoUri: String, videoOffsetMs: Long, customTitle: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedAudioUri by remember(initialAudio?.uriString) { mutableStateOf(initialAudio?.uriString) }
     var selectedVideoUri by remember(initialVideo?.uriString) { mutableStateOf(initialVideo?.uriString) }
+    var videoOffsetMs by remember(initialAudio?.uriString, initialVideo?.uriString, initialOffsetMs) {
+        mutableLongStateOf(initialOffsetMs)
+    }
+    var customTitle by remember(initialAudio?.uriString, initialVideo?.uriString, initialCustomTitle) {
+        mutableStateOf(initialCustomTitle.orEmpty())
+    }
     var filterText by remember { mutableStateOf("") }
     var activePicker by remember(initialAudio?.uriString, initialVideo?.uriString) {
         mutableStateOf(
@@ -210,7 +276,6 @@ fun PairLinkDialog(
             }
         )
     }
-    // Inline search activates directly inside the tapped slot (曲 or 動画)
     var searchingSlot by remember { mutableStateOf<LinkPickerTab?>(null) }
 
     BackHandler(enabled = true) {
@@ -278,7 +343,7 @@ fun PairLinkDialog(
         label = "linkIconScale"
     )
     val linkIconColor by animateColorAsState(
-        targetValue = if (bothSelected) VerifiedTeal else TextSecondary,
+        targetValue = if (bothSelected) VerifiedGreen else TextSecondary,
         animationSpec = tween(180),
         label = "linkIconColor"
     )
@@ -296,7 +361,7 @@ fun PairLinkDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.56f)
+                .fillMaxHeight(if (bothSelected) 0.68f else 0.56f)
                 .clip(SheetTopShape)
                 .background(BgDark)
                 .border(0.75.dp, SurfaceHairline, SheetTopShape)
@@ -320,7 +385,6 @@ fun PairLinkDialog(
                 )
             }
 
-            // Direct tap-to-search side-by-side slots (NO separate search bar or search button!)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -329,7 +393,6 @@ fun PairLinkDialog(
                 InlineSearchableSlotPill(
                     title = selectedAudio?.title,
                     uriString = selectedAudio?.uriString,
-                    albumId = selectedAudio?.albumId,
                     isVideo = false,
                     showThumb = true,
                     isActivePicker = activePicker == LinkPickerTab.AUDIO,
@@ -373,7 +436,6 @@ fun PairLinkDialog(
                 InlineSearchableSlotPill(
                     title = selectedVideo?.title,
                     uriString = selectedVideo?.uriString,
-                    albumId = null,
                     isVideo = true,
                     showThumb = showVideoThumbnails,
                     isActivePicker = activePicker == LinkPickerTab.VIDEO,
@@ -416,7 +478,6 @@ fun PairLinkDialog(
 
             Spacer(modifier = Modifier.height(7.dp))
 
-            // Compact candidate list with vivid RED keyword highlight
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -441,10 +502,11 @@ fun PairLinkDialog(
                             subtitle = meta,
                             highlightQuery = filterText,
                             uriString = video.uriString,
-                            albumId = null,
                             isVideo = true,
                             showThumb = showVideoThumbnails,
                             isSelected = video.uriString == selectedVideoUri,
+                            isRecommended = cand.isRecommended,
+                            durationDeltaText = if (selectedAudio != null) formatOffsetSec(cand.durationDeltaMs) else null,
                             onClick = {
                                 selectedVideoUri = video.uriString
                                 filterText = ""
@@ -470,10 +532,11 @@ fun PairLinkDialog(
                             subtitle = meta,
                             highlightQuery = filterText,
                             uriString = audio.uriString,
-                            albumId = audio.albumId,
                             isVideo = false,
                             showThumb = true,
                             isSelected = audio.uriString == selectedAudioUri,
+                            isRecommended = cand.isRecommended,
+                            durationDeltaText = if (selectedVideo != null) formatOffsetSec(cand.durationDeltaMs) else null,
                             onClick = {
                                 selectedAudioUri = audio.uriString
                                 filterText = ""
@@ -485,7 +548,64 @@ fun PairLinkDialog(
                 }
             }
 
-            // Bottom action row: Save + optional standalone video-as-song label toggle
+            // Real video offset + optional custom title controls when both sides are chosen
+            if (bothSelected) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OffsetAdjustStrip(
+                    offsetMs = videoOffsetMs,
+                    onOffsetChange = { videoOffsetMs = it }
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .clip(CompactSlotShape)
+                        .background(SurfaceDark)
+                        .border(0.5.dp, SurfaceHairline, CompactSlotShape)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (customTitle.isEmpty()) {
+                            Text(
+                                text = "カスタム表示名 (任意)",
+                                fontSize = 11.sp,
+                                color = TextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                        BasicTextField(
+                            value = customTitle,
+                            onValueChange = { customTitle = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
+                            cursorBrush = SolidColor(AccentBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (customTitle.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .clickable { customTitle = "" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "クリア",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -495,9 +615,9 @@ fun PairLinkDialog(
             ) {
                 if (initialVideo != null && onToggleVideoSongLabel != null) {
                     Surface(
-                        color = if (isVideoLabeledAsSong) AccentCyan.copy(alpha = 0.20f) else SurfaceDark,
+                        color = if (isVideoLabeledAsSong) AccentBlue.copy(alpha = 0.20f) else SurfaceDark,
                         shape = CompactChipShape,
-                        border = BorderStroke(0.5.dp, if (isVideoLabeledAsSong) AccentCyan else SurfaceHairline),
+                        border = BorderStroke(0.5.dp, if (isVideoLabeledAsSong) AccentBlue else SurfaceHairline),
                         modifier = Modifier
                             .height(36.dp)
                             .clip(CompactChipShape)
@@ -526,13 +646,18 @@ fun PairLinkDialog(
                         val aUri = selectedAudioUri
                         val vUri = selectedVideoUri
                         if (aUri != null && vUri != null) {
-                            onConfirm(aUri, vUri)
+                            onConfirm(
+                                aUri,
+                                vUri,
+                                videoOffsetMs,
+                                customTitle.trim().takeIf { it.isNotEmpty() }
+                            )
                             onDismiss()
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = AccentCyan,
+                        containerColor = AccentBlue,
                         contentColor = Color.White,
                         disabledContainerColor = SurfaceHairline,
                         disabledContentColor = TextSecondary
@@ -554,10 +679,78 @@ fun PairLinkDialog(
 }
 
 @Composable
+private fun OffsetAdjustStrip(
+    offsetMs: Long,
+    onOffsetChange: (Long) -> Unit
+) {
+    fun nudge(deltaMs: Long) {
+        onOffsetChange((offsetMs + deltaMs).coerceIn(MIN_PAIR_OFFSET_MS, MAX_PAIR_OFFSET_MS))
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CompactSlotShape)
+            .background(SurfaceDark)
+            .border(0.5.dp, SurfaceHairline, CompactSlotShape)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "映像オフセット",
+            fontSize = 10.sp,
+            color = TextSecondary
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            OffsetStepChip("-1s") { nudge(-1_000L) }
+            OffsetStepChip("-0.1s") { nudge(-100L) }
+            Text(
+                text = formatOffsetSec(offsetMs),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (offsetMs == 0L) TextPrimary else VerifiedGreen,
+                modifier = Modifier
+                    .clip(SmallBadgeShape)
+                    .clickable { onOffsetChange(0L) }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+            OffsetStepChip("+0.1s") { nudge(100L) }
+            OffsetStepChip("+1s") { nudge(1_000L) }
+        }
+    }
+}
+
+@Composable
+private fun OffsetStepChip(
+    label: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(SmallBadgeShape)
+            .background(AccentBlue.copy(alpha = 0.14f))
+            .border(0.5.dp, AccentBlue.copy(alpha = 0.5f), SmallBadgeShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = AccentBlue
+        )
+    }
+}
+
+@Composable
 private fun InlineSearchableSlotPill(
     title: String?,
     uriString: String?,
-    albumId: Long?,
     isVideo: Boolean,
     showThumb: Boolean,
     isActivePicker: Boolean,
@@ -647,7 +840,6 @@ private fun InlineSearchableSlotPill(
                 if (uriString != null && showThumb) {
                     MediaThumbnail(
                         uriString = uriString,
-                        albumId = albumId,
                         isVideo = isVideo,
                         size = 26.dp,
                         cornerRadius = 5.dp
@@ -681,10 +873,11 @@ private fun CompactCandidateRow(
     subtitle: String,
     highlightQuery: String,
     uriString: String,
-    albumId: Long?,
     isVideo: Boolean,
     showThumb: Boolean,
     isSelected: Boolean,
+    isRecommended: Boolean,
+    durationDeltaText: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -708,7 +901,6 @@ private fun CompactCandidateRow(
         if (showThumb) {
             MediaThumbnail(
                 uriString = uriString,
-                albumId = albumId,
                 isVideo = isVideo,
                 size = 32.dp,
                 cornerRadius = 6.dp
@@ -716,21 +908,53 @@ private fun CompactCandidateRow(
             Spacer(modifier = Modifier.width(8.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = buildHighlightedText(title, highlightQuery, accent),
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                color = accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = buildHighlightedText(subtitle, highlightQuery, TextSecondary),
-                fontSize = 10.sp,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = buildHighlightedText(title, highlightQuery, accent),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (isRecommended) {
+                    Text(
+                        text = "一致候補",
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = VerifiedGreen,
+                        modifier = Modifier
+                            .clip(SmallBadgeShape)
+                            .background(VerifiedGreen.copy(alpha = 0.16f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = buildHighlightedText(subtitle, highlightQuery, TextSecondary),
+                    fontSize = 10.sp,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (durationDeltaText != null) {
+                    Text(
+                        text = "尺差 $durationDeltaText",
+                        fontSize = 9.5.sp,
+                        color = if (isRecommended) VerifiedGreen else TextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
         }
         if (isSelected) {
             Icon(

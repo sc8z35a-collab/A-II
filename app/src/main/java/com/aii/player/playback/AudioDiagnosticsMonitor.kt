@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import com.aii.player.data.model.AudioSignalPathState
 import com.aii.player.data.model.PlaybackMode
 import com.aii.player.verification.SystemAudioInspector
+import com.aii.player.verification.UsbBitPerfectResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,12 +21,27 @@ import kotlinx.coroutines.flow.update
 
 /**
  * Shared real-time signal-path monitor capturing actual Media3 decoder, AudioTrack,
- * gain, playback parameters, and active system output route.
+ * gain, playback parameters, real constructed AudioProcessor count, and OS output route.
  */
 object AudioDiagnosticsMonitor {
 
     private val _signalPath = MutableStateFlow(AudioSignalPathState())
     val signalPath: StateFlow<AudioSignalPathState> = _signalPath.asStateFlow()
+
+    fun recordAudioSinkBuilt(audioProcessorCount: Int) {
+        _signalPath.update {
+            it.copy(audioProcessorCount = audioProcessorCount)
+        }
+    }
+
+    fun recordUsbBitPerfectResult(result: UsbBitPerfectResult) {
+        _signalPath.update {
+            it.copy(
+                usbBitPerfectSupported = if (result.usbConnected) result.supported else null,
+                usbBitPerfectApplied = if (result.usbConnected) result.applied else null
+            )
+        }
+    }
 
     fun updateActiveSource(
         title: String,
@@ -36,8 +52,7 @@ object AudioDiagnosticsMonitor {
             it.copy(
                 activeTitle = title,
                 activeMode = mode,
-                sourceKindLabel = sourceKindLabel,
-                audioProcessorCount = LosslessRenderersFactory.CONFIGURED_AUDIO_PROCESSOR_COUNT
+                sourceKindLabel = sourceKindLabel
             )
         }
     }
@@ -48,9 +63,11 @@ object AudioDiagnosticsMonitor {
             it.copy(
                 outputDeviceName = info.deviceName,
                 outputDeviceType = info.deviceTypeLabel,
+                routingSourceLabel = info.routingSourceLabel,
                 systemOutputSampleRateHz = info.systemOutputSampleRateHz,
                 systemFramesPerBuffer = info.systemFramesPerBuffer,
-                usbBitPerfectSupported = info.usbBitPerfectSupported
+                usbBitPerfectSupported = info.usbBitPerfectSupported,
+                usbBitPerfectApplied = info.usbBitPerfectActive ?: it.usbBitPerfectApplied
             )
         }
     }
@@ -73,10 +90,7 @@ object AudioDiagnosticsMonitor {
             initializationDurationMs: Long
         ) {
             _signalPath.update {
-                it.copy(
-                    decoderName = decoderName,
-                    audioProcessorCount = LosslessRenderersFactory.CONFIGURED_AUDIO_PROCESSOR_COUNT
-                )
+                it.copy(decoderName = decoderName)
             }
         }
 
@@ -100,12 +114,6 @@ object AudioDiagnosticsMonitor {
             eventTime: AnalyticsListener.EventTime,
             audioTrackConfig: AudioSink.AudioTrackConfig
         ) {
-            SystemAudioInspector.tryConfigureUsbBitPerfect(
-                context = context,
-                sampleRateHz = audioTrackConfig.sampleRate,
-                encoding = audioTrackConfig.encoding,
-                channelMask = audioTrackConfig.channelConfig
-            )
             refreshSystemOutput(context)
             _signalPath.update {
                 it.copy(
@@ -113,8 +121,7 @@ object AudioDiagnosticsMonitor {
                     audioTrackEncoding = formatAndroidAudioEncoding(audioTrackConfig.encoding),
                     audioTrackChannelConfig = formatChannelConfig(audioTrackConfig.channelConfig),
                     audioTrackBufferSizeBytes = audioTrackConfig.bufferSize,
-                    audioTrackOffload = audioTrackConfig.offload,
-                    audioProcessorCount = LosslessRenderersFactory.CONFIGURED_AUDIO_PROCESSOR_COUNT
+                    audioTrackOffload = audioTrackConfig.offload
                 )
             }
         }
@@ -149,8 +156,8 @@ object AudioDiagnosticsMonitor {
     private fun formatPcmEncoding(encoding: Int): String = when (encoding) {
         C.ENCODING_PCM_8BIT -> "PCM_8BIT"
         C.ENCODING_PCM_16BIT -> "PCM_16BIT"
-        C.ENCODING_PCM_24BIT -> "PCM_24BIT"
-        C.ENCODING_PCM_32BIT -> "PCM_32BIT"
+        C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> "PCM_24BIT"
+        C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> "PCM_32BIT"
         C.ENCODING_PCM_FLOAT -> "PCM_FLOAT"
         Format.NO_VALUE -> "MediaCodec標準出力"
         else -> "ENCODING($encoding)"

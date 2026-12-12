@@ -22,10 +22,7 @@ data class AudioItem(
     val album: String,
     val durationMs: Long,
     val mimeType: String,
-    val sizeBytes: Long,
-    val dateAddedSec: Long,
-    val albumId: Long,
-    val relativePath: String
+    val dateAddedSec: Long
 ) {
     val durationText: String = formatCompactDuration(durationMs)
 }
@@ -38,11 +35,9 @@ data class VideoItem(
     val displayName: String,
     val durationMs: Long,
     val mimeType: String,
-    val sizeBytes: Long,
     val dateAddedSec: Long,
     val width: Int,
     val height: Int,
-    val relativePath: String,
     val artist: String = ""
 ) {
     val durationText: String = formatCompactDuration(durationMs)
@@ -53,8 +48,7 @@ data class MediaPair(
     val audioUri: String,
     val videoUri: String,
     val videoOffsetMs: Long = 0L,
-    val customTitle: String? = null,
-    val updatedAtMs: Long = 0L
+    val customTitle: String? = null
 )
 
 @Immutable
@@ -70,12 +64,10 @@ data class LibraryTrack(
     val dateAddedSec: Long
 ) {
     val hasVideo: Boolean get() = videoItem != null
-    val hasAudioSource: Boolean get() = audioItem != null
     val isPaired: Boolean get() = audioItem != null && videoItem != null
     val durationText: String = formatCompactDuration(durationMs)
     val metaLine: String = if (subtitle.isNotBlank()) "$subtitle • $durationText" else durationText
     val thumbnailUri: String? get() = audioItem?.uriString ?: videoItem?.uriString
-    val thumbnailAlbumId: Long? get() = audioItem?.albumId
     val isVideoThumbnail: Boolean get() = audioItem == null
     val favoriteKey: String get() = audioItem?.uriString ?: videoItem?.uriString ?: trackId
 
@@ -87,11 +79,6 @@ data class LibraryTrack(
     fun durationForMode(mode: PlaybackMode): Long = when (mode) {
         PlaybackMode.AUDIO -> audioItem?.durationMs ?: videoItem?.durationMs ?: durationMs
         PlaybackMode.VIDEO -> videoItem?.durationMs ?: audioItem?.durationMs ?: durationMs
-    }
-
-    fun mimeTypeForMode(mode: PlaybackMode): String = when (mode) {
-        PlaybackMode.AUDIO -> audioItem?.mimeType ?: videoItem?.mimeType ?: ""
-        PlaybackMode.VIDEO -> videoItem?.mimeType ?: audioItem?.mimeType ?: ""
     }
 }
 

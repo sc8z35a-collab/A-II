@@ -25,21 +25,40 @@ class MediaQualityClassifierTest {
     }
 
     @Test
-    fun isHiAudioBitrate_detects270kbpsAndAboveAndLosslessFallbacks() {
+    fun isHiAudioBitrate_requiresMeasuredBitrateOrVerifiedPcmRate() {
         // >= 270 kbps -> HI AUDIO
         assertTrue(MediaQualityClassifier.isHiAudioBitrate(270_000))
         assertTrue(MediaQualityClassifier.isHiAudioBitrate(320_000))
         assertTrue(MediaQualityClassifier.isHiAudioBitrate(0, averageBitrateBps = 275_000))
         assertTrue(MediaQualityClassifier.isHiAudioBitrate(0, peakBitrateBps = 280_000))
 
-        // Lossless FLAC & raw 44.1kHz 16-bit stereo PCM (1411 kbps) when container omits bitrate
-        assertTrue(MediaQualityClassifier.isHiAudioBitrate(-1, mimeType = "audio/flac"))
+        // Lossless FLAC & raw 44.1kHz 16-bit stereo PCM (1411 kbps) with verified PCM rate
+        assertTrue(
+            MediaQualityClassifier.isHiAudioBitrate(
+                bitrateBps = -1,
+                mimeType = "audio/flac",
+                sampleRateHz = 44_100,
+                channelCount = 2
+            )
+        )
         assertTrue(
             MediaQualityClassifier.isHiAudioBitrate(
                 bitrateBps = -1,
                 mimeType = "audio/raw",
                 sampleRateHz = 44_100,
                 channelCount = 2,
+                pcmEncoding = C.ENCODING_PCM_16BIT
+            )
+        )
+
+        // MIME type alone with unknown or low sample rate must NOT blindly claim HI AUDIO
+        assertFalse(MediaQualityClassifier.isHiAudioBitrate(-1, mimeType = "audio/flac"))
+        assertFalse(
+            MediaQualityClassifier.isHiAudioBitrate(
+                bitrateBps = -1,
+                mimeType = "audio/flac",
+                sampleRateHz = 8_000,
+                channelCount = 1,
                 pcmEncoding = C.ENCODING_PCM_16BIT
             )
         )

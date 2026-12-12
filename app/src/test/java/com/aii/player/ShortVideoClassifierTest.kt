@@ -16,11 +16,9 @@ class ShortVideoClassifierTest {
         displayName = "video_$id.mp4",
         durationMs = 45_000L,
         mimeType = "video/mp4",
-        sizeBytes = 4_000_000L,
         dateAddedSec = 1_700_000_000L + id,
         width = width,
-        height = height,
-        relativePath = "Movies/"
+        height = height
     )
 
     @Test

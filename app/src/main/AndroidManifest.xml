@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Media access for Android 13 (API 33) through Android 17 (API 37) -->
+    <!-- Media access for Android 13+ (API 33+) including Android 14+ selected visual media -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
@@ -11,7 +11,7 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <!-- Background media playback & Android 17 Background Audio Hardening compliance -->
+    <!-- Foreground media playback & notifications -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -29,6 +29,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:colorMode="hdr"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
@@ -39,10 +40,7 @@
             </intent-filter>
         </activity>
 
-        <!--
-            Media3 MediaSessionService for reliable screen-off background audio playback
-            on Android 17 (API 37) / HyperOS 4.
-        -->
+        <!-- Media3 MediaSessionService for background audio playback -->
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"

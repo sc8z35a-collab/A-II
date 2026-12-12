@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.aii.player.data.model.LibraryTrack
 import com.aii.player.data.model.TrackKind
 import com.aii.player.ui.components.MediaThumbnail
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceHairline
@@ -67,7 +67,7 @@ import com.aii.player.ui.theme.VideoRed
 private val RowShape = RoundedCornerShape(8.dp)
 private val GridTileShape = RoundedCornerShape(5.dp)
 private val BadgeShape = RoundedCornerShape(3.dp)
-private val ActiveRowColor = AccentCyan.copy(alpha = 0.14f)
+private val ActiveRowColor = AccentBlue.copy(alpha = 0.14f)
 private val PairedBadgeBg = SongBlue.copy(alpha = 0.18f)
 private val VideoBadgeBg = VideoRed.copy(alpha = 0.18f)
 private val TightTextStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
@@ -110,7 +110,7 @@ fun LibraryScreen(
             Button(
                 onClick = onRequestPermission,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentCyan,
+                    containerColor = AccentBlue,
                     contentColor = Color.White
                 )
             ) {
@@ -131,7 +131,7 @@ fun LibraryScreen(
                 state = pullRefreshState,
                 isRefreshing = isScanning,
                 containerColor = BgDark,
-                color = AccentCyan,
+                color = AccentBlue,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = topContentPadding)
@@ -299,7 +299,7 @@ private fun LibraryTrackRow(
             .fillMaxWidth()
             .clip(RowShape)
             .background(bgColor)
-            .border(0.5.dp, if (isCurrent) AccentCyan.copy(alpha = 0.45f) else SurfaceHairline, RowShape)
+            .border(0.5.dp, if (isCurrent) AccentBlue.copy(alpha = 0.45f) else SurfaceHairline, RowShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -313,7 +313,6 @@ private fun LibraryTrackRow(
         if (showThumb) {
             MediaThumbnail(
                 uriString = track.thumbnailUri,
-                albumId = track.thumbnailAlbumId,
                 isVideo = track.isVideoThumbnail,
                 size = 54.dp,
                 cornerRadius = 6.dp,
@@ -396,7 +395,7 @@ private fun LibraryTrackGridTile(
             .height(tileHeight)
             .clip(GridTileShape)
             .background(if (isCurrent) ActiveRowColor else BgDark)
-            .border(0.5.dp, if (isCurrent) AccentCyan else SurfaceHairline, GridTileShape)
+            .border(0.5.dp, if (isCurrent) AccentBlue else SurfaceHairline, GridTileShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -417,7 +416,6 @@ private fun LibraryTrackGridTile(
             ) {
                 MediaThumbnail(
                     uriString = track.thumbnailUri,
-                    albumId = track.thumbnailAlbumId,
                     isVideo = track.isVideoThumbnail,
                     size = 64.dp,
                     cornerRadius = 4.dp,
@@ -440,7 +438,7 @@ private fun LibraryTrackGridTile(
                             .align(Alignment.TopEnd)
                             .padding(1.5.dp)
                             .clip(BadgeShape)
-                            .background(AccentCyan.copy(alpha = 0.85f))
+                            .background(AccentBlue.copy(alpha = 0.85f))
                             .padding(horizontal = 2.dp, vertical = 0.5.dp)
                     )
                 }

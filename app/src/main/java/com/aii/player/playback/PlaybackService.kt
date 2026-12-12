@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
-import android.media.AudioFormat
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -46,7 +45,7 @@ import com.google.common.util.concurrent.SettableFuture
 /**
  * Forwarding wrapper that remembers the active video Surface / TextureView / SurfaceHolder
  * attached by MediaController so PlaybackService can transfer it atomically onto the newly
- * swapped ExoPlayer during paired Audio <-> Video handoffs (preventing black video / audio-only).
+ * swapped ExoPlayer during paired Audio <-> Video handoffs.
  */
 @OptIn(UnstableApi::class)
 private class SurfaceTrackingForwardingPlayer(
@@ -58,6 +57,12 @@ private class SurfaceTrackingForwardingPlayer(
 ) : ForwardingPlayer(underlying) {
 
     var isDetached: Boolean = false
+
+    val hasTrackedSurface: Boolean
+        get() = trackedTextureView != null ||
+            trackedSurfaceView != null ||
+            trackedSurfaceHolder != null ||
+            (trackedSurface != null && trackedSurface?.isValid == true)
 
     override fun setVideoSurface(surface: Surface?) {
         if (isDetached) return
@@ -136,24 +141,36 @@ private class SurfaceTrackingForwardingPlayer(
         super.clearVideoSurfaceView(surfaceView)
     }
 
-    fun applyTrackedSurfaceTo(target: ExoPlayer) {
-        when {
-            trackedTextureView != null -> target.setVideoTextureView(trackedTextureView)
-            trackedSurfaceView != null -> target.setVideoSurfaceView(trackedSurfaceView)
-            trackedSurfaceHolder != null -> target.setVideoSurfaceHolder(trackedSurfaceHolder)
-            trackedSurface != null && trackedSurface?.isValid == true -> target.setVideoSurface(trackedSurface)
+    fun applyTrackedSurfaceTo(target: ExoPlayer): Boolean {
+        return when {
+            trackedTextureView != null -> {
+                target.setVideoTextureView(trackedTextureView)
+                true
+            }
+            trackedSurfaceView != null -> {
+                target.setVideoSurfaceView(trackedSurfaceView)
+                true
+            }
+            trackedSurfaceHolder != null -> {
+                target.setVideoSurfaceHolder(trackedSurfaceHolder)
+                true
+            }
+            trackedSurface != null && trackedSurface?.isValid == true -> {
+                target.setVideoSurface(trackedSurface)
+                true
+            }
+            else -> false
         }
     }
 }
 
 /**
- * Foreground MediaSessionService for POCO F7 / HyperOS 4 / Android 17 (API 37):
- * - Zero app-side audio processing (AudioProcessor = 0, Gain = 1.0f, Speed = 1.0x)
- * - Unconstrained full native resolution video playback (clearVideoSizeConstraints + highest bitrate)
- * - Closed-loop phase-locked dual-player handoff for paired Audio <-> Video switching:
- *   measures live hardware AudioTrack clock drift while muted and converges to <= 12ms
- *   BEFORE flipping volume so there is ZERO silence gap AND ZERO 0.15s backward rewind.
- * - Never disables/re-enables tracks across foreground/background transitions -> 0ms dropouts.
+ * Foreground MediaSessionService for background audio/video playback (API 29-37):
+ * - Zero app-side AudioProcessors, unity gain (1.0f), and 1.0x speed/pitch
+ * - Unconstrained native resolution video selection
+ * - Offset-aware closed-loop dual-player handoff for paired Audio <-> Video switching:
+ *   honors the pair's saved [EXTRA_OFFSET_MS] in both Audio->Video and Video->Audio directions
+ *   and reports actual convergence / measured drift in the SessionResult bundle.
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -314,18 +331,31 @@ class PlaybackService : MediaSessionService() {
         activeAnalyticsListener = null
     }
 
+    private fun mapPositionWithOffset(
+        sourcePositionMs: Long,
+        videoOffsetMs: Long,
+        isToVideo: Boolean,
+        targetDurationMs: Long
+    ): Long = if (isToVideo) {
+        SyncPositionCalculator.audioToVideoPositionMs(
+            audioPositionMs = sourcePositionMs,
+            videoOffsetMs = videoOffsetMs,
+            videoDurationMs = targetDurationMs
+        )
+    } else {
+        SyncPositionCalculator.videoToAudioPositionMs(
+            videoPositionMs = sourcePositionMs,
+            videoOffsetMs = videoOffsetMs,
+            audioDurationMs = targetDurationMs
+        )
+    }
+
     /**
-     * Closed-loop phase-locked handoff between paired Audio and Video files:
-     * 1. Starts [standbyPlayer] SILENTLY (volume = 0f, playWhenReady = true, SeekParameters.EXACT)
-     *    while [activePlayer] continues uninterrupted at unity gain (1.0f).
-     * 2. Waits until [standbyPlayer]'s AudioTrack is genuinely running and stabilized
-     *    (AUDIO_CLOCK_SETTLE_MS = 140ms so AudioTrack.getTimestamp() reflects true hardware DAC time).
-     * 3. Reads BOTH live hardware clocks on the exact same frame:
-     *    driftMs = activePlayer.currentPosition - standbyPlayer.currentPosition
-     *    - If |driftMs| <= 12ms -> swaps atomically (0ms silence gap, 0ms backward rewind!).
-     *    - Otherwise performs a warm exact re-seek using the closed-loop measured latency
-     *      (nextLead = prevLead + driftMs) on the already-open AudioTrack until locked (1-2 passes).
-     * 4. Resolves [resultFuture] at the exact swap instant so PlaybackCoordinator rebinds video immediately.
+     * Offset-aware closed-loop handoff between paired Audio and Video files:
+     * 1. Starts [standbyPlayer] muted while [activePlayer] continues at unity gain (1.0f).
+     * 2. Maps source -> target position using [EXTRA_OFFSET_MS] via [SyncPositionCalculator].
+     * 3. Measures drift between expected mapped position and standby position, recalibrating up to
+     *    [MAX_CALIBRATION_ATTEMPTS] before swapping and reporting real convergence in SessionResult.
      */
     private fun performSeamlessModeSwitch(
         args: Bundle,
@@ -349,8 +379,7 @@ class PlaybackService : MediaSessionService() {
         val targetSubtitle = args.getString(EXTRA_TARGET_SUBTITLE).orEmpty()
         val targetMode = args.getString(EXTRA_TARGET_MODE) ?: "AUDIO"
         val isToVideo = args.getBoolean(EXTRA_TO_VIDEO, targetMode == "VIDEO")
-        val targetTrackKind = args.getString(EXTRA_TRACK_KIND_META).orEmpty()
-            .ifBlank { args.getString(EXTRA_TARGET_TRACK_KIND).orEmpty() }
+        val videoOffsetMs = args.getLong(EXTRA_OFFSET_MS, 0L)
         val targetDurationMs = args.getLong(EXTRA_TARGET_DURATION_MS, 0L)
 
         cancelPendingStandby()
@@ -373,15 +402,15 @@ class PlaybackService : MediaSessionService() {
             INITIAL_COLD_AUDIO_LEAD_MS
         }
 
-        val initialTargetPosMs = SyncPositionCalculator.audioToVideoPositionMs(
-            audioPositionMs = currentPos + initialColdLeadMs,
-            videoOffsetMs = 0L,
-            videoDurationMs = targetDurationMs
+        val initialTargetPosMs = mapPositionWithOffset(
+            sourcePositionMs = currentPos + initialColdLeadMs,
+            videoOffsetMs = videoOffsetMs,
+            isToVideo = isToVideo,
+            targetDurationMs = targetDurationMs
         )
 
         val extras = Bundle().apply {
             putString(EXTRA_MODE_META, targetMode)
-            putString(EXTRA_TRACK_KIND_META, targetTrackKind)
         }
         val replacementItem = MediaItem.Builder()
             .setMediaId(targetMediaId)
@@ -405,7 +434,6 @@ class PlaybackService : MediaSessionService() {
             volume = 0f
             repeatMode = current.repeatMode
             shuffleModeEnabled = current.shuffleModeEnabled
-            // When playing, start immediately muted so MediaCodec + AudioTrack warm up & lock clock
             playWhenReady = wasPlaying
             setMediaItems(queueCopy, currentIndex, initialTargetPosMs)
         }
@@ -416,12 +444,21 @@ class PlaybackService : MediaSessionService() {
                 Log.w(TAG, "Standby switch error (${error.errorCodeName}); falling back to direct replace", error)
                 if (standbyPlayer === nextPlayer) {
                     val active = activePlayer
-                    cancelPendingStandby(resolveCode = SessionResult.RESULT_SUCCESS)
+                    val fallbackExtras = Bundle().apply {
+                        putBoolean(EXTRA_HANDOFF_CONVERGED, false)
+                        putLong(EXTRA_HANDOFF_DRIFT_MS, Long.MAX_VALUE)
+                        putBoolean(EXTRA_SURFACE_TRANSFERRED, false)
+                    }
+                    cancelPendingStandby(
+                        resolveCode = SessionResult.RESULT_SUCCESS,
+                        extras = fallbackExtras
+                    )
                     if (active != null) {
-                        val fallbackPos = SyncPositionCalculator.audioToVideoPositionMs(
-                            audioPositionMs = active.currentPosition.coerceAtLeast(0L),
-                            videoOffsetMs = 0L,
-                            videoDurationMs = targetDurationMs
+                        val fallbackPos = mapPositionWithOffset(
+                            sourcePositionMs = active.currentPosition.coerceAtLeast(0L),
+                            videoOffsetMs = videoOffsetMs,
+                            isToVideo = isToVideo,
+                            targetDurationMs = targetDurationMs
                         )
                         active.setSeekParameters(SeekParameters.EXACT)
                         active.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
@@ -447,7 +484,9 @@ class PlaybackService : MediaSessionService() {
                             oldPlayer = current,
                             newPlayer = nextPlayer,
                             session = session,
-                            wasPlaying = false
+                            wasPlaying = false,
+                            measuredDriftMs = 0L,
+                            converged = true
                         )
                     }
                 }
@@ -462,21 +501,19 @@ class PlaybackService : MediaSessionService() {
             errorListener = errorListener,
             session = session,
             currentIndex = currentIndex,
+            videoOffsetMs = videoOffsetMs,
             targetDurationMs = targetDurationMs,
             isToVideo = isToVideo
         )
     }
 
-    /**
-     * Closed-loop calibration while [oldPlayer] plays uninterrupted at 1.0f and [newPlayer] runs
-     * silently at 0f. Converges live hardware AudioTrack clock drift to <= 12ms before swapping.
-     */
     private fun startPhaseLockedCalibration(
         oldPlayer: ExoPlayer,
         newPlayer: ExoPlayer,
         errorListener: Player.Listener,
         session: MediaSession,
         currentIndex: Int,
+        videoOffsetMs: Long,
         targetDurationMs: Long,
         isToVideo: Boolean
     ) {
@@ -496,20 +533,33 @@ class PlaybackService : MediaSessionService() {
                 val nowElapsed = SystemClock.elapsedRealtime()
                 val totalElapsed = nowElapsed - startElapsedMs
 
-                // Keep standby strictly muted and running throughout calibration
                 if (newPlayer.volume != 0f) newPlayer.volume = 0f
                 if (!newPlayer.playWhenReady) {
                     newPlayer.playWhenReady = true
                     newPlayer.play()
                 }
 
-                // Wait until standby is genuinely in STATE_READY and playing
                 if (newPlayer.playbackState != Player.STATE_READY || !newPlayer.isPlaying) {
                     settleStartElapsedMs = -1L
                     settleStartNewPosMs = -1L
                     if (totalElapsed >= MAX_TOTAL_HANDOFF_MS && newPlayer.playbackState == Player.STATE_READY) {
+                        val expectedPos = mapPositionWithOffset(
+                            sourcePositionMs = oldPlayer.currentPosition.coerceAtLeast(0L),
+                            videoOffsetMs = videoOffsetMs,
+                            isToVideo = isToVideo,
+                            targetDurationMs = targetDurationMs
+                        )
+                        val finalDrift = expectedPos - newPlayer.currentPosition.coerceAtLeast(0L)
+                        Log.w(TAG, "Handoff timed out before playback lock; swapping with drift=${finalDrift}ms")
                         newPlayer.removeListener(errorListener)
-                        executeAtomicSwap(oldPlayer, newPlayer, session, wasPlaying = true)
+                        executeAtomicSwap(
+                            oldPlayer = oldPlayer,
+                            newPlayer = newPlayer,
+                            session = session,
+                            wasPlaying = true,
+                            measuredDriftMs = finalDrift,
+                            converged = false
+                        )
                         return
                     }
                     pendingSwapRunnable = this
@@ -517,7 +567,6 @@ class PlaybackService : MediaSessionService() {
                     return
                 }
 
-                // Sample BOTH hardware-aligned positions back-to-back on the exact same tick
                 val liveOldPos = oldPlayer.currentPosition.coerceAtLeast(0L)
                 val liveNewPos = newPlayer.currentPosition.coerceAtLeast(0L)
 
@@ -532,7 +581,6 @@ class PlaybackService : MediaSessionService() {
                 val settledElapsed = nowElapsed - settleStartElapsedMs
                 val newAdvanced = liveNewPos - settleStartNewPosMs
 
-                // Allow AudioTrack.getTimestamp() to lock onto true DAC/Bluetooth sink latency (~140ms)
                 val hasSettled = settledElapsed >= AUDIO_CLOCK_SETTLE_MS && newAdvanced >= MIN_SETTLE_ADVANCE_MS
                 if (!hasSettled && totalElapsed < MAX_TOTAL_HANDOFF_MS) {
                     pendingSwapRunnable = this
@@ -540,25 +588,35 @@ class PlaybackService : MediaSessionService() {
                     return
                 }
 
-                // Positive drift = newPlayer is BEHIND oldPlayer (would cause backward rewind!)
-                // Negative drift = newPlayer is AHEAD of oldPlayer
-                val driftMs = liveOldPos - liveNewPos
+                val expectedNewPos = mapPositionWithOffset(
+                    sourcePositionMs = liveOldPos,
+                    videoOffsetMs = videoOffsetMs,
+                    isToVideo = isToVideo,
+                    targetDurationMs = targetDurationMs
+                )
+                val driftMs = expectedNewPos - liveNewPos
                 val isLocked = SyncPositionCalculator.isDriftWithinTolerance(driftMs)
 
                 if (isLocked || calibrationAttempt >= MAX_CALIBRATION_ATTEMPTS || totalElapsed >= MAX_TOTAL_HANDOFF_MS) {
+                    if (!isLocked) {
+                        Log.w(
+                            TAG,
+                            "Handoff did not converge within ${SyncPositionCalculator.MAX_ACCEPTABLE_HANDOFF_DRIFT_MS}ms " +
+                                "(final drift=${driftMs}ms, attempts=$calibrationAttempt, elapsed=${totalElapsed}ms)"
+                        )
+                    }
                     newPlayer.removeListener(errorListener)
                     executeAtomicSwap(
                         oldPlayer = oldPlayer,
                         newPlayer = newPlayer,
                         session = session,
-                        wasPlaying = true
+                        wasPlaying = true,
+                        measuredDriftMs = driftMs,
+                        converged = isLocked
                     )
                     return
                 }
 
-                // Closed-loop warm re-seek on the already-open AudioTrack:
-                // Attempt 0 -> 1 switches from cold-start AudioTrack to warm-reuse AudioTrack baseline.
-                // Attempt 1+ applies exact measured drift feedback: nextLead = appliedWarmLeadMs + driftMs.
                 if (calibrationAttempt >= 1) {
                     appliedWarmLeadMs = SyncPositionCalculator.nextCalibrationLeadMs(
                         previousLeadMs = appliedWarmLeadMs,
@@ -569,10 +627,11 @@ class PlaybackService : MediaSessionService() {
                 settleStartElapsedMs = -1L
                 settleStartNewPosMs = -1L
 
-                val exactSeekTarget = SyncPositionCalculator.audioToVideoPositionMs(
-                    audioPositionMs = liveOldPos + appliedWarmLeadMs,
-                    videoOffsetMs = 0L,
-                    videoDurationMs = targetDurationMs
+                val exactSeekTarget = mapPositionWithOffset(
+                    sourcePositionMs = liveOldPos + appliedWarmLeadMs,
+                    videoOffsetMs = videoOffsetMs,
+                    isToVideo = isToVideo,
+                    targetDurationMs = targetDurationMs
                 )
                 newPlayer.seekTo(currentIndex, exactSeekTarget)
                 pendingSwapRunnable = this
@@ -588,7 +647,9 @@ class PlaybackService : MediaSessionService() {
         oldPlayer: ExoPlayer,
         newPlayer: ExoPlayer,
         session: MediaSession,
-        wasPlaying: Boolean
+        wasPlaying: Boolean,
+        measuredDriftMs: Long,
+        converged: Boolean
     ) {
         if (standbyPlayer !== newPlayer || activePlayer !== oldPlayer) {
             runCatching { newPlayer.release() }
@@ -603,10 +664,7 @@ class PlaybackService : MediaSessionService() {
         val savedSurfaceHolder = oldWrapper?.trackedSurfaceHolder
         val savedSurfaceView = oldWrapper?.trackedSurfaceView
 
-        // Prevent MediaSession.setPlayer() teardown of oldWrapper from clearing our transferred surface
         oldWrapper?.isDetached = true
-
-        // Release video surface from oldPlayer FIRST so MediaCodec cleanly hands off the Surface
         oldPlayer.clearVideoSurface()
 
         val newWrapper = SurfaceTrackingForwardingPlayer(
@@ -617,10 +675,8 @@ class PlaybackService : MediaSessionService() {
             trackedSurfaceView = savedSurfaceView
         )
 
-        // Attach the live video surface onto newPlayer BEFORE atomic gain flip
-        newWrapper.applyTrackedSurfaceTo(newPlayer)
+        val surfaceTransferred = newWrapper.applyTrackedSurfaceTo(newPlayer)
 
-        // Atomic gain flip: newPlayer (already phase-locked & clocking PCM) -> 1.0f, oldPlayer -> 0f
         newPlayer.playbackParameters = PlaybackParameters.DEFAULT
         if (wasPlaying && !newPlayer.playWhenReady) {
             newPlayer.playWhenReady = true
@@ -637,11 +693,14 @@ class PlaybackService : MediaSessionService() {
         activeWrapper = newWrapper
         session.setPlayer(newWrapper)
 
-        // Re-assert tracked video surface after session swap to guarantee immediate video frame output
-        newWrapper.applyTrackedSurfaceTo(newPlayer)
-        completePendingFuture(SessionResult.RESULT_SUCCESS)
+        val transferredAfterSwap = surfaceTransferred || newWrapper.applyTrackedSurfaceTo(newPlayer)
+        val resultExtras = Bundle().apply {
+            putLong(EXTRA_HANDOFF_DRIFT_MS, measuredDriftMs)
+            putBoolean(EXTRA_HANDOFF_CONVERGED, converged)
+            putBoolean(EXTRA_SURFACE_TRANSFERRED, transferredAfterSwap)
+        }
+        completePendingFuture(SessionResult.RESULT_SUCCESS, resultExtras)
 
-        // Release previous player immediately on next frame so RAM & power return to single-player baseline
         mainHandler.post {
             runCatching {
                 oldPlayer.stop()
@@ -650,15 +709,18 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun completePendingFuture(resultCode: Int) {
+    private fun completePendingFuture(resultCode: Int, extras: Bundle = Bundle.EMPTY) {
         val future = pendingSwitchFuture ?: return
         pendingSwitchFuture = null
         if (!future.isDone) {
-            future.set(SessionResult(resultCode))
+            future.set(SessionResult(resultCode, extras))
         }
     }
 
-    private fun cancelPendingStandby(resolveCode: Int = SessionError.ERROR_UNKNOWN) {
+    private fun cancelPendingStandby(
+        resolveCode: Int = SessionError.ERROR_UNKNOWN,
+        extras: Bundle = Bundle.EMPTY
+    ) {
         pendingSwapRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSwapRunnable = null
         standbyPlayer?.let { p ->
@@ -668,7 +730,7 @@ class PlaybackService : MediaSessionService() {
             }
         }
         standbyPlayer = null
-        completePendingFuture(resolveCode)
+        completePendingFuture(resolveCode, extras)
     }
 
     private fun registerAudioDeviceMonitor() {
@@ -677,17 +739,15 @@ class PlaybackService : MediaSessionService() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                 activePlayer?.audioFormat?.let { format ->
                     if (format.sampleRate > 0) {
-                        val targetEncoding = when {
-                            Util.isEncodingHighResolutionPcm(format.pcmEncoding) -> AudioFormat.ENCODING_PCM_FLOAT
-                            format.pcmEncoding == C.ENCODING_PCM_8BIT -> AudioFormat.ENCODING_PCM_8BIT
-                            else -> AudioFormat.ENCODING_PCM_16BIT
-                        }
-                        SystemAudioInspector.tryConfigureUsbBitPerfect(
+                        val targetEncoding =
+                            LosslessRenderersFactory.resolveNativeAndroidPcmEncoding(format.pcmEncoding)
+                        val result = SystemAudioInspector.tryConfigureUsbBitPerfect(
                             context = this@PlaybackService,
                             sampleRateHz = format.sampleRate,
                             encoding = targetEncoding,
                             channelMask = Util.getAudioTrackChannelConfig(format).coerceAtLeast(0)
                         )
+                        AudioDiagnosticsMonitor.recordUsbBitPerfectResult(result)
                     }
                 }
                 AudioDiagnosticsMonitor.refreshSystemOutput(this@PlaybackService)
@@ -751,12 +811,14 @@ class PlaybackService : MediaSessionService() {
         const val EXTRA_TARGET_TITLE = "target_title"
         const val EXTRA_TARGET_SUBTITLE = "target_subtitle"
         const val EXTRA_TARGET_MODE = "target_mode"
-        const val EXTRA_TARGET_TRACK_KIND = "target_track_kind"
         const val EXTRA_OFFSET_MS = "offset_ms"
         const val EXTRA_TO_VIDEO = "to_video"
         const val EXTRA_TARGET_DURATION_MS = "target_duration_ms"
 
+        const val EXTRA_HANDOFF_DRIFT_MS = "handoff_drift_ms"
+        const val EXTRA_HANDOFF_CONVERGED = "handoff_converged"
+        const val EXTRA_SURFACE_TRANSFERRED = "surface_transferred"
+
         const val EXTRA_MODE_META = "aii_playback_mode"
-        const val EXTRA_TRACK_KIND_META = "aii_track_kind"
     }
 }

@@ -57,7 +57,7 @@ import com.aii.player.data.model.MediaPair
 import com.aii.player.data.model.ShortVideoClassifier
 import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.components.MediaThumbnail
-import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.AccentBlue
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceHairline
@@ -68,7 +68,7 @@ private val VideoRowShape = RoundedCornerShape(8.dp)
 private val VideoGridShape = RoundedCornerShape(5.dp)
 private val VideoBadgeShape = RoundedCornerShape(3.dp)
 private val AccentStripShape = RoundedCornerShape(999.dp)
-private val LabeledVideoRowColor = AccentCyan.copy(alpha = 0.10f)
+private val LabeledVideoRowColor = AccentBlue.copy(alpha = 0.10f)
 private val VideoTightTextStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
 
 /**
@@ -124,7 +124,7 @@ fun VideosScreen(
             Button(
                 onClick = onRequestPermission,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentCyan,
+                    containerColor = AccentBlue,
                     contentColor = Color.White
                 )
             ) {
@@ -145,7 +145,7 @@ fun VideosScreen(
                 state = pullRefreshState,
                 isRefreshing = isScanning,
                 containerColor = BgDark,
-                color = AccentCyan,
+                color = AccentBlue,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = topContentPadding)
@@ -563,7 +563,7 @@ private fun VideoGridTile(
                             .align(Alignment.TopEnd)
                             .padding(1.5.dp)
                             .clip(VideoBadgeShape)
-                            .background(AccentCyan.copy(alpha = 0.85f))
+                            .background(AccentBlue.copy(alpha = 0.85f))
                             .padding(horizontal = 2.dp, vertical = 0.5.dp)
                     )
                 }

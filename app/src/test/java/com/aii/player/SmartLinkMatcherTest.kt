@@ -19,10 +19,7 @@ class SmartLinkMatcherTest {
             album = "Single",
             durationMs = 210_000L,
             mimeType = "audio/flac",
-            sizeBytes = 25_000_000L,
-            dateAddedSec = 100L,
-            albumId = 1L,
-            relativePath = "Music/"
+            dateAddedSec = 100L
         )
 
         val unrelated = VideoItem(
@@ -32,11 +29,9 @@ class SmartLinkMatcherTest {
             displayName = "Holiday Vlog.mp4",
             durationMs = 600_000L,
             mimeType = "video/mp4",
-            sizeBytes = 100_000_000L,
             dateAddedSec = 200L,
             width = 1920,
-            height = 1080,
-            relativePath = "DCIM/"
+            height = 1080
         )
 
         val matchingMv = VideoItem(
@@ -46,11 +41,9 @@ class SmartLinkMatcherTest {
             displayName = "Night Dancer [MV].mp4",
             durationMs = 214_000L,
             mimeType = "video/mp4",
-            sizeBytes = 80_000_000L,
             dateAddedSec = 150L,
             width = 1920,
-            height = 1080,
-            relativePath = "Movies/"
+            height = 1080
         )
 
         val ranked = SmartLinkMatcher.rankVideosForAudio(song, listOf(unrelated, matchingMv))
