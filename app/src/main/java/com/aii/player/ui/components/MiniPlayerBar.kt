@@ -331,12 +331,14 @@ private fun MiniTrackRowContent(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val showVideoThumb = (mode == PlaybackMode.VIDEO && track.hasVideo) || track.audioItem == null
         MediaThumbnail(
-            uriString = track.uriForMode(mode),
+            uriString = track.uriForMode(if (showVideoThumb) PlaybackMode.VIDEO else PlaybackMode.AUDIO),
             albumId = track.audioItem?.albumId,
-            isVideo = mode == PlaybackMode.VIDEO || track.audioItem == null,
+            isVideo = showVideoThumb,
             size = 40.dp,
-            cornerRadius = 8.dp
+            cornerRadius = 8.dp,
+            fallbackUriString = if (!showVideoThumb) track.videoItem?.uriString else null
         )
         Spacer(modifier = Modifier.width(10.dp))
         Column(

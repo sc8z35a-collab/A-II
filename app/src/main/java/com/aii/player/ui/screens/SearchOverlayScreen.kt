@@ -43,6 +43,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -133,6 +134,7 @@ fun SearchOverlayScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .pointerInput(Unit) {}
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -322,7 +324,8 @@ fun SearchOverlayScreen(
                                     albumId = track.thumbnailAlbumId,
                                     isVideo = track.isVideoThumbnail,
                                     size = 46.dp,
-                                    cornerRadius = 9.dp
+                                    cornerRadius = 9.dp,
+                                    fallbackUriString = if (!track.isVideoThumbnail) track.videoItem?.uriString else null
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {

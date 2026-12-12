@@ -540,6 +540,7 @@ fun NowPlayingScreen(
                         size = artSize,
                         cornerRadius = 22.dp,
                         highResolution = true,
+                        fallbackUriString = if (track.audioItem != null) track.videoItem?.uriString else null,
                         modifier = Modifier.graphicsLayer {
                             scaleX = artworkScale
                             scaleY = artworkScale
@@ -892,7 +893,8 @@ private fun AdjacentTrackPreviewStage(
     artSize: Dp,
     modifier: Modifier = Modifier
 ) {
-    val uri = if (preferVideoThumb && track.hasVideo) {
+    val useVideoThumb = (preferVideoThumb && track.hasVideo) || track.audioItem == null
+    val uri = if (useVideoThumb) {
         track.uriForMode(PlaybackMode.VIDEO)
     } else {
         track.uriForMode(PlaybackMode.AUDIO)
@@ -904,10 +906,11 @@ private fun AdjacentTrackPreviewStage(
         MediaThumbnail(
             uriString = uri,
             albumId = track.audioItem?.albumId,
-            isVideo = preferVideoThumb && track.hasVideo || track.audioItem == null,
+            isVideo = useVideoThumb,
             size = artSize,
             cornerRadius = 22.dp,
-            highResolution = true
+            highResolution = true,
+            fallbackUriString = if (!useVideoThumb) track.videoItem?.uriString else null
         )
     }
 }

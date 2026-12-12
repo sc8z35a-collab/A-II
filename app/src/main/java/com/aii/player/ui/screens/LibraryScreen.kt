@@ -205,7 +205,8 @@ private fun LibraryTrackRow(
             albumId = track.thumbnailAlbumId,
             isVideo = track.isVideoThumbnail,
             size = 48.dp,
-            cornerRadius = 10.dp
+            cornerRadius = 10.dp,
+            fallbackUriString = if (!track.isVideoThumbnail) track.videoItem?.uriString else null
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {

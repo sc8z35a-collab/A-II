@@ -5,14 +5,22 @@ import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
+import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
@@ -46,14 +54,27 @@ data class PlaybackAnchor(
  * - Zero audio dropouts on foreground <-> background transitions (never disables/re-enables video tracks)
  * - Gapless paired Audio <-> Video handoff via PlaybackService's standby pre-decoding swap
  * - Video aspect ratio tracking for true edge-to-edge unstretched portrait & fullscreen landscape playback
+ * - Resilient self-healing service binding + direct lossless ExoPlayer fallback if service bind is delayed/blocked
  * - Low-power 1Hz anchor sync + zero-idle suspension when paused or backgrounded
  */
+@OptIn(UnstableApi::class)
 class PlaybackCoordinator(private val context: Context) {
+
+    private data class PendingPlayRequest(
+        val tracks: List<LibraryTrack>,
+        val startIndex: Int,
+        val initialMode: PlaybackMode?,
+        val queueDefaultMode: PlaybackMode?
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
+    private var fallbackPlayer: ExoPlayer? = null
+    private var fallbackAnalyticsListener: AnalyticsListener? = null
+    private var pendingPlayRequest: PendingPlayRequest? = null
+    private var fallbackConnectJob: Job? = null
     private var positionTickerJob: Job? = null
 
     private var activeQueue: List<LibraryTrack> = emptyList()
@@ -91,6 +112,25 @@ class PlaybackCoordinator(private val context: Context) {
 
     private var isAppInForeground: Boolean = true
 
+    private val activePlayer: Player?
+        get() = controller?.takeIf { it.isConnected } ?: fallbackPlayer
+
+    private val controllerListener = object : MediaController.Listener {
+        override fun onDisconnected(disconnectedController: MediaController) {
+            Log.w(TAG, "MediaController disconnected; clearing stale handle")
+            disconnectedController.removeListener(playerListener)
+            if (controller === disconnectedController) {
+                controller = null
+                controllerFuture = null
+                _player.value = fallbackPlayer
+                if (fallbackPlayer == null) {
+                    _isPlaying.value = false
+                    updatePositionTickerState()
+                }
+            }
+        }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying.value = isPlaying
@@ -99,6 +139,12 @@ class PlaybackCoordinator(private val context: Context) {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            syncAnchorNow()
+            updatePositionTickerState()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            Log.e(TAG, "Playback error (${error.errorCodeName}): ${error.message}", error)
             syncAnchorNow()
             updatePositionTickerState()
         }
@@ -150,29 +196,73 @@ class PlaybackCoordinator(private val context: Context) {
         }
     }
 
-    fun connect() {
-        if (controllerFuture != null) return
+    fun connect(forceReconnect: Boolean = false) {
+        if (controller?.isConnected == true) return
+        if (controllerFuture != null && !forceReconnect) return
+
+        if (forceReconnect) {
+            controller?.removeListener(playerListener)
+            controller = null
+            controllerFuture?.let { old -> runCatching { MediaController.releaseFuture(old) } }
+            controllerFuture = null
+        }
+
         val sessionToken = SessionToken(
             context,
             ComponentName(context, PlaybackService::class.java)
         )
-        val future = MediaController.Builder(context, sessionToken).buildAsync()
+        val future = try {
+            MediaController.Builder(context, sessionToken)
+                .setListener(controllerListener)
+                .buildAsync()
+        } catch (t: Throwable) {
+            Log.e(TAG, "MediaController.buildAsync failed synchronously", t)
+            activateFallbackForPendingRequest()
+            return
+        }
+
         controllerFuture = future
         future.addListener(
             {
-                runCatching {
-                    val mediaController = future.get()
-                    controller = mediaController
-                    _player.value = mediaController
-                    mediaController.addListener(playerListener)
-                    _isPlaying.value = mediaController.isPlaying
-                    _repeatMode.value = mediaController.repeatMode
-                    _shuffleEnabled.value = mediaController.shuffleModeEnabled
-                    enforceLosslessParameters(mediaController)
-                    updateAdjacentTracks()
-                    syncAnchorNow()
-                    updatePositionTickerState()
+                if (controllerFuture !== future) return@addListener
+                val mediaController = try {
+                    future.get()
+                } catch (t: Throwable) {
+                    Log.e(TAG, "MediaController connection failed", t)
+                    controllerFuture = null
+                    controller = null
+                    activateFallbackForPendingRequest()
+                    return@addListener
                 }
+
+                fallbackConnectJob?.cancel()
+                fallbackConnectJob = null
+
+                controller = mediaController
+                mediaController.addListener(playerListener)
+                enforceLosslessParameters(mediaController)
+
+                val queued = pendingPlayRequest
+                if (queued != null) {
+                    pendingPlayRequest = null
+                    releaseFallbackPlayer()
+                    _player.value = mediaController
+                    executeQueueOnPlayer(mediaController, queued)
+                } else {
+                    val fb = fallbackPlayer
+                    if (fb != null) {
+                        handoffFallbackToController(fb, mediaController)
+                    } else {
+                        _player.value = mediaController
+                        _isPlaying.value = mediaController.isPlaying
+                        _repeatMode.value = mediaController.repeatMode
+                        _shuffleEnabled.value = mediaController.shuffleModeEnabled
+                    }
+                }
+
+                updateAdjacentTracks()
+                syncAnchorNow()
+                updatePositionTickerState()
             },
             ContextCompat.getMainExecutor(context)
         )
@@ -184,7 +274,6 @@ class PlaybackCoordinator(private val context: Context) {
         initialMode: PlaybackMode? = null,
         queueDefaultMode: PlaybackMode? = null
     ) {
-        val mediaController = controller ?: return
         if (tracks.isEmpty()) return
 
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
@@ -203,28 +292,174 @@ class PlaybackCoordinator(private val context: Context) {
             }
         }
 
+        // Update UI state immediately so player bar/sheet responds on frame 0
+        _currentTrack.value = targetTrack
+        _currentMode.value = resolvedMode
+        updateAdjacentTracks(explicitIndex = safeIndex)
+        updateDiagnosticsMetadata(targetTrack, resolvedMode)
+
+        val request = PendingPlayRequest(
+            tracks = tracks,
+            startIndex = safeIndex,
+            initialMode = resolvedMode,
+            queueDefaultMode = queueDefaultMode
+        )
+
+        val connectedController = controller?.takeIf { it.isConnected }
+        if (connectedController != null) {
+            pendingPlayRequest = null
+            fallbackConnectJob?.cancel()
+            fallbackConnectJob = null
+            releaseFallbackPlayer()
+            _player.value = connectedController
+            executeQueueOnPlayer(connectedController, request)
+            return
+        }
+
+        // If fallback player is already live, start immediately with zero wait while reconnecting service
+        val existingFallback = fallbackPlayer
+        if (existingFallback != null) {
+            pendingPlayRequest = null
+            _player.value = existingFallback
+            executeQueueOnPlayer(existingFallback, request)
+            connect(forceReconnect = (controllerFuture == null))
+            return
+        }
+
+        // Otherwise hold request briefly for MediaSessionService bind, with guaranteed fallback watchdog
+        pendingPlayRequest = request
+        connect(forceReconnect = (controllerFuture == null || controller?.isConnected == false))
+        fallbackConnectJob?.cancel()
+        fallbackConnectJob = scope.launch {
+            delay(SERVICE_CONNECT_FALLBACK_MS)
+            if (controller?.isConnected != true && pendingPlayRequest != null) {
+                Log.w(TAG, "MediaController connect exceeded ${SERVICE_CONNECT_FALLBACK_MS}ms; activating local lossless fallback")
+                activateFallbackForPendingRequest()
+            }
+        }
+    }
+
+    private fun executeQueueOnPlayer(player: Player, request: PendingPlayRequest) {
+        val tracks = request.tracks
+        if (tracks.isEmpty()) return
+        val safeIndex = request.startIndex.coerceIn(0, tracks.lastIndex)
+        val targetTrack = tracks[safeIndex]
+        val resolvedMode = resolveAllowedMode(
+            track = targetTrack,
+            requested = request.initialMode ?: request.queueDefaultMode ?: defaultModeFor(targetTrack)
+        )
+        trackModeOverrides[targetTrack.trackId] = resolvedMode
+
         val mediaItems = tracks.mapIndexed { index, track ->
             val mode = if (index == safeIndex) {
                 resolvedMode
             } else {
-                resolveAllowedMode(track, queueDefaultMode ?: defaultModeFor(track))
+                resolveAllowedMode(track, request.queueDefaultMode ?: defaultModeFor(track))
             }
-            if (queueDefaultMode != null) {
+            if (request.queueDefaultMode != null) {
                 trackModeOverrides[track.trackId] = mode
             }
             buildMediaItem(track, mode)
         }
 
-        enforceLosslessParameters(mediaController)
-        mediaController.setMediaItems(mediaItems, safeIndex, 0L)
-        mediaController.prepare()
-        mediaController.play()
+        enforceLosslessParameters(player)
+        player.setMediaItems(mediaItems, safeIndex, 0L)
+        player.prepare()
+        player.play()
 
         _currentTrack.value = targetTrack
         _currentMode.value = resolvedMode
         updateAdjacentTracks(explicitIndex = safeIndex)
         updateDiagnosticsMetadata(targetTrack, resolvedMode)
         syncAnchorNow()
+        updatePositionTickerState()
+    }
+
+    private fun activateFallbackForPendingRequest() {
+        val req = pendingPlayRequest ?: return
+        pendingPlayRequest = null
+        val fb = ensureFallbackPlayer()
+        _player.value = fb
+        executeQueueOnPlayer(fb, req)
+    }
+
+    private fun ensureFallbackPlayer(): ExoPlayer {
+        fallbackPlayer?.let { return it }
+        val renderersFactory = LosslessRenderersFactory(context)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 30_000, 500, 1_000)
+            .setBackBuffer(0, false)
+            .build()
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        val exo = ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
+            .build()
+            .apply {
+                volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
+                playbackParameters = PlaybackParameters.DEFAULT
+                repeatMode = _repeatMode.value
+                shuffleModeEnabled = _shuffleEnabled.value
+            }
+
+        val analytics = AudioDiagnosticsMonitor.createAnalyticsListener(context)
+        fallbackAnalyticsListener = analytics
+        exo.addListener(playerListener)
+        exo.addAnalyticsListener(analytics)
+        fallbackPlayer = exo
+        return exo
+    }
+
+    private fun handoffFallbackToController(fb: ExoPlayer, mediaController: MediaController) {
+        val count = fb.mediaItemCount
+        val idx = fb.currentMediaItemIndex
+        val pos = fb.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = fb.playWhenReady && fb.playbackState != Player.STATE_ENDED
+        val repeat = fb.repeatMode
+        val shuffle = fb.shuffleModeEnabled
+        val items = if (count > 0) {
+            List(count) { i -> fb.getMediaItemAt(i) }
+        } else {
+            emptyList()
+        }
+
+        releaseFallbackPlayer()
+        _player.value = mediaController
+
+        mediaController.repeatMode = repeat
+        mediaController.shuffleModeEnabled = shuffle
+        if (items.isNotEmpty() && idx in items.indices) {
+            enforceLosslessParameters(mediaController)
+            mediaController.setMediaItems(items, idx, pos)
+            mediaController.prepare()
+            if (shouldPlay) {
+                mediaController.play()
+            } else {
+                mediaController.pause()
+            }
+        }
+        _isPlaying.value = mediaController.isPlaying
+        _repeatMode.value = mediaController.repeatMode
+        _shuffleEnabled.value = mediaController.shuffleModeEnabled
+    }
+
+    private fun releaseFallbackPlayer() {
+        val fb = fallbackPlayer ?: return
+        fallbackPlayer = null
+        fb.removeListener(playerListener)
+        fallbackAnalyticsListener?.let { fb.removeAnalyticsListener(it) }
+        fallbackAnalyticsListener = null
+        runCatching {
+            fb.stop()
+            fb.release()
+        }
     }
 
     /**
@@ -234,7 +469,7 @@ class PlaybackCoordinator(private val context: Context) {
      *   leaving the active MediaCodecAudioRenderer & AudioTrack completely untouched (0ms gap).
      */
     fun switchMode(targetMode: PlaybackMode) {
-        val mediaController = controller ?: return
+        val p = activePlayer ?: return
         val track = _currentTrack.value ?: return
         val currentModeValue = _currentMode.value
 
@@ -245,21 +480,44 @@ class PlaybackCoordinator(private val context: Context) {
         _currentMode.value = resolvedTarget
 
         if (track.isPaired) {
-            val args = Bundle().apply {
-                putString(PlaybackService.EXTRA_TARGET_URI, track.uriForMode(resolvedTarget))
-                putString(PlaybackService.EXTRA_TARGET_MEDIA_ID, track.trackId)
-                putString(PlaybackService.EXTRA_TARGET_TITLE, track.title)
-                putString(PlaybackService.EXTRA_TARGET_SUBTITLE, track.subtitle)
-                putString(PlaybackService.EXTRA_TARGET_MODE, resolvedTarget.name)
-                putString(PlaybackService.EXTRA_TARGET_TRACK_KIND, track.kind.name)
-                putLong(PlaybackService.EXTRA_OFFSET_MS, track.videoOffsetMs)
-                putBoolean(PlaybackService.EXTRA_TO_VIDEO, resolvedTarget == PlaybackMode.VIDEO)
-                putLong(PlaybackService.EXTRA_TARGET_DURATION_MS, track.durationForMode(resolvedTarget))
+            if (p is MediaController && p.isConnected) {
+                val args = Bundle().apply {
+                    putString(PlaybackService.EXTRA_TARGET_URI, track.uriForMode(resolvedTarget))
+                    putString(PlaybackService.EXTRA_TARGET_MEDIA_ID, track.trackId)
+                    putString(PlaybackService.EXTRA_TARGET_TITLE, track.title)
+                    putString(PlaybackService.EXTRA_TARGET_SUBTITLE, track.subtitle)
+                    putString(PlaybackService.EXTRA_TARGET_MODE, resolvedTarget.name)
+                    putString(PlaybackService.EXTRA_TARGET_TRACK_KIND, track.kind.name)
+                    putLong(PlaybackService.EXTRA_OFFSET_MS, track.videoOffsetMs)
+                    putBoolean(PlaybackService.EXTRA_TO_VIDEO, resolvedTarget == PlaybackMode.VIDEO)
+                    putLong(PlaybackService.EXTRA_TARGET_DURATION_MS, track.durationForMode(resolvedTarget))
+                }
+                p.sendCustomCommand(
+                    SessionCommand(PlaybackService.ACTION_SEAMLESS_SWITCH, Bundle.EMPTY),
+                    args
+                )
+            } else {
+                val currentIdx = p.currentMediaItemIndex
+                val count = p.mediaItemCount
+                if (currentIdx in 0 until count) {
+                    val wasPlaying = p.playWhenReady && p.playbackState != Player.STATE_ENDED
+                    val curPos = p.currentPosition.coerceAtLeast(0L)
+                    val targetDur = track.durationForMode(resolvedTarget)
+                    val targetPos = if (resolvedTarget == PlaybackMode.VIDEO) {
+                        SyncPositionCalculator.audioToVideoPositionMs(curPos, track.videoOffsetMs, targetDur)
+                    } else {
+                        SyncPositionCalculator.videoToAudioPositionMs(curPos, track.videoOffsetMs, targetDur)
+                    }
+                    val replacement = buildMediaItem(track, resolvedTarget)
+                    val queueCopy = List(count) { i ->
+                        if (i == currentIdx) replacement else p.getMediaItemAt(i)
+                    }
+                    enforceLosslessParameters(p)
+                    p.setMediaItems(queueCopy, currentIdx, targetPos)
+                    p.prepare()
+                    if (wasPlaying) p.play() else p.pause()
+                }
             }
-            mediaController.sendCustomCommand(
-                SessionCommand(PlaybackService.ACTION_SEAMLESS_SWITCH, Bundle.EMPTY),
-                args
-            )
         }
         // Standalone video needs ZERO player/track mutation — UI surface detach/attach alone switches cleanly.
 
@@ -294,18 +552,21 @@ class PlaybackCoordinator(private val context: Context) {
     }
 
     fun togglePlayPause() {
-        val mediaController = controller ?: return
-        if (mediaController.isPlaying) {
-            mediaController.pause()
+        val p = activePlayer ?: return
+        if (p.isPlaying) {
+            p.pause()
         } else {
-            enforceLosslessParameters(mediaController)
-            mediaController.play()
+            enforceLosslessParameters(p)
+            if (p.playbackState == Player.STATE_IDLE) {
+                p.prepare()
+            }
+            p.play()
         }
     }
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
-        controller?.seekTo(clamped)
+        activePlayer?.seekTo(clamped)
         _playbackAnchor.value = _playbackAnchor.value.copy(
             positionMs = clamped,
             anchorElapsedMs = SystemClock.elapsedRealtime()
@@ -316,20 +577,20 @@ class PlaybackCoordinator(private val context: Context) {
      * Advances to the next track/video and automatically resumes playback even when paused.
      */
     fun skipNext() {
-        val mediaController = controller ?: return
-        if (mediaController.hasNextMediaItem()) {
-            val targetIdx = mediaController.nextMediaItemIndex
-            enforceLosslessParameters(mediaController)
-            mediaController.seekToNextMediaItem()
-            mediaController.prepare()
-            mediaController.play()
+        val p = activePlayer ?: return
+        if (p.hasNextMediaItem()) {
+            val targetIdx = p.nextMediaItemIndex
+            enforceLosslessParameters(p)
+            p.seekToNextMediaItem()
+            p.prepare()
+            p.play()
             applyOptimisticIndex(targetIdx)
             syncAnchorNow()
-        } else if (activeQueue.size > 1 && mediaController.repeatMode == Player.REPEAT_MODE_ALL) {
-            enforceLosslessParameters(mediaController)
-            mediaController.seekTo(0, 0L)
-            mediaController.prepare()
-            mediaController.play()
+        } else if (activeQueue.size > 1 && p.repeatMode == Player.REPEAT_MODE_ALL) {
+            enforceLosslessParameters(p)
+            p.seekTo(0, 0L)
+            p.prepare()
+            p.play()
             applyOptimisticIndex(0)
             syncAnchorNow()
         }
@@ -340,19 +601,19 @@ class PlaybackCoordinator(private val context: Context) {
      * resumes playback even when paused.
      */
     fun skipPrevious() {
-        val mediaController = controller ?: return
-        enforceLosslessParameters(mediaController)
-        if (mediaController.hasPreviousMediaItem()) {
-            val targetIdx = mediaController.previousMediaItemIndex
-            mediaController.seekToPreviousMediaItem()
-            mediaController.prepare()
-            mediaController.play()
+        val p = activePlayer ?: return
+        enforceLosslessParameters(p)
+        if (p.hasPreviousMediaItem()) {
+            val targetIdx = p.previousMediaItemIndex
+            p.seekToPreviousMediaItem()
+            p.prepare()
+            p.play()
             applyOptimisticIndex(targetIdx)
             syncAnchorNow()
         } else {
             seekTo(0L)
-            mediaController.prepare()
-            mediaController.play()
+            p.prepare()
+            p.play()
             syncAnchorNow()
         }
     }
@@ -384,34 +645,34 @@ class PlaybackCoordinator(private val context: Context) {
             _nextTrack.value = null
             return
         }
-        val mediaController = controller
+        val p = activePlayer
         if (explicitIndex != null) {
-            val repeatAll = (mediaController?.repeatMode ?: _repeatMode.value) == Player.REPEAT_MODE_ALL
+            val repeatAll = (p?.repeatMode ?: _repeatMode.value) == Player.REPEAT_MODE_ALL
             val prevIdx = if (explicitIndex > 0) explicitIndex - 1 else if (repeatAll) queue.lastIndex else -1
             val nextIdx = if (explicitIndex < queue.lastIndex) explicitIndex + 1 else if (repeatAll) 0 else -1
             _previousTrack.value = queue.getOrNull(prevIdx)
             _nextTrack.value = queue.getOrNull(nextIdx)
             return
         }
-        val prevIdx = mediaController?.previousMediaItemIndex ?: C.INDEX_UNSET
-        val nextIdx = mediaController?.nextMediaItemIndex ?: C.INDEX_UNSET
+        val prevIdx = p?.previousMediaItemIndex ?: C.INDEX_UNSET
+        val nextIdx = p?.nextMediaItemIndex ?: C.INDEX_UNSET
         _previousTrack.value = if (prevIdx != C.INDEX_UNSET) queue.getOrNull(prevIdx) else null
         _nextTrack.value = if (nextIdx != C.INDEX_UNSET) queue.getOrNull(nextIdx) else null
     }
 
     fun cycleRepeatMode() {
-        val mediaController = controller ?: return
-        val next = when (mediaController.repeatMode) {
+        val p = activePlayer ?: return
+        val next = when (p.repeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
-        mediaController.repeatMode = next
+        p.repeatMode = next
     }
 
     fun toggleShuffle() {
-        val mediaController = controller ?: return
-        mediaController.shuffleModeEnabled = !mediaController.shuffleModeEnabled
+        val p = activePlayer ?: return
+        p.shuffleModeEnabled = !p.shuffleModeEnabled
     }
 
     /**
@@ -426,13 +687,20 @@ class PlaybackCoordinator(private val context: Context) {
 
     fun onAppForegrounded() {
         isAppInForeground = true
+        if (controller?.isConnected != true) {
+            connect(forceReconnect = (controllerFuture == null))
+        }
         syncAnchorNow()
         updatePositionTickerState()
     }
 
     fun release() {
+        fallbackConnectJob?.cancel()
+        fallbackConnectJob = null
+        pendingPlayRequest = null
         positionTickerJob?.cancel()
         positionTickerJob = null
+        releaseFallbackPlayer()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -441,7 +709,7 @@ class PlaybackCoordinator(private val context: Context) {
     }
 
     private fun updatePositionTickerState() {
-        val shouldRun = isAppInForeground && _isPlaying.value && controller != null
+        val shouldRun = isAppInForeground && _isPlaying.value && activePlayer != null
         if (!shouldRun) {
             positionTickerJob?.cancel()
             positionTickerJob = null
@@ -457,16 +725,16 @@ class PlaybackCoordinator(private val context: Context) {
     }
 
     private fun syncAnchorNow() {
-        val mediaController = controller ?: return
-        val pos = mediaController.currentPosition.coerceAtLeast(0L)
-        val dur = mediaController.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+        val p = activePlayer ?: return
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L }
             ?: _currentTrack.value?.durationForMode(_currentMode.value)
             ?: 0L
         _playbackAnchor.value = PlaybackAnchor(
             positionMs = pos,
             durationMs = dur,
             anchorElapsedMs = SystemClock.elapsedRealtime(),
-            isPlaying = mediaController.isPlaying
+            isPlaying = p.isPlaying
         )
     }
 
@@ -515,5 +783,10 @@ class PlaybackCoordinator(private val context: Context) {
             mode = mode,
             sourceKindLabel = sourceKind
         )
+    }
+
+    companion object {
+        private const val TAG = "AiiPlayback"
+        private const val SERVICE_CONNECT_FALLBACK_MS = 1_200L
     }
 }

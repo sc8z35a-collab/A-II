@@ -21,16 +21,20 @@ data class SystemAudioOutputInfo(
  */
 object SystemAudioInspector {
 
-    fun inspect(context: Context): SystemAudioOutputInfo {
+    fun inspect(context: Context): SystemAudioOutputInfo = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            ?: return SystemAudioOutputInfo("取得不可", "不明", 0, 0, null)
+            ?: return@runCatching SystemAudioOutputInfo("取得不可", "不明", 0, 0, null)
 
-        val sampleRate = audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
-            ?.toIntOrNull() ?: 0
-        val framesPerBuffer = audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)
-            ?.toIntOrNull() ?: 0
+        val sampleRate = runCatching {
+            audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 0
+        }.getOrDefault(0)
+        val framesPerBuffer = runCatching {
+            audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull() ?: 0
+        }.getOrDefault(0)
 
-        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val outputs = runCatching {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        }.getOrDefault(emptyArray())
         val activeDevice = selectPrimaryMediaOutput(outputs)
 
         val deviceTypeLabel = activeDevice?.let { describeDeviceType(it.type) } ?: "内蔵スピーカー"
@@ -44,13 +48,15 @@ object SystemAudioInspector {
         }
         val usbBitPerfect = checkUsbBitPerfectSupport(audioManager, usbDevice)
 
-        return SystemAudioOutputInfo(
+        SystemAudioOutputInfo(
             deviceName = deviceName,
             deviceTypeLabel = deviceTypeLabel,
             systemOutputSampleRateHz = sampleRate,
             systemFramesPerBuffer = framesPerBuffer,
             usbBitPerfectSupported = usbBitPerfect
         )
+    }.getOrElse {
+        SystemAudioOutputInfo("内蔵スピーカー", "内蔵スピーカー", 0, 0, null)
     }
 
     private fun selectPrimaryMediaOutput(devices: Array<AudioDeviceInfo>): AudioDeviceInfo? {
