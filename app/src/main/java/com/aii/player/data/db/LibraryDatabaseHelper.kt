@@ -36,6 +36,7 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         createSearchHistoryTable(db)
         createFavoritesTable(db)
         createPlayHistoryTable(db)
+        createHiddenItemsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -47,6 +48,9 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
         if (oldVersion < 4) {
             createPlayHistoryTable(db)
+        }
+        if (oldVersion < 5) {
+            createHiddenItemsTable(db)
         }
     }
 
@@ -78,6 +82,17 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
             CREATE TABLE IF NOT EXISTS play_history (
                 item_key TEXT PRIMARY KEY NOT NULL,
                 last_played_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createHiddenItemsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS hidden_items (
+                item_uri TEXT PRIMARY KEY NOT NULL,
+                hidden_at INTEGER NOT NULL
             )
             """.trimIndent()
         )
@@ -325,9 +340,63 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    // --- App-local hidden items (songs & videos hidden inside this APK only) ---
+
+    fun getHiddenUris(): Set<String> {
+        val result = LinkedHashSet<String>()
+        readableDatabase.query(
+            "hidden_items",
+            arrayOf("item_uri"),
+            null,
+            null,
+            null,
+            null,
+            "hidden_at DESC"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(cursor.getString(0))
+            }
+        }
+        return result
+    }
+
+    fun hideItems(itemUris: Collection<String>, hiddenAtMs: Long = System.currentTimeMillis()) {
+        if (itemUris.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (uri in itemUris) {
+                if (uri.isBlank()) continue
+                val values = ContentValues().apply {
+                    put("item_uri", uri)
+                    put("hidden_at", hiddenAtMs)
+                }
+                db.insertWithOnConflict("hidden_items", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun unhideItems(itemUris: Collection<String>) {
+        if (itemUris.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (uri in itemUris) {
+                if (uri.isBlank()) continue
+                db.delete("hidden_items", "item_uri = ?", arrayOf(uri))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     companion object {
         private const val DATABASE_NAME = "aii_player_library.db"
-        private const val DATABASE_VERSION = 4
+        private const val DATABASE_VERSION = 5
         const val MAX_SEARCH_HISTORY = 10
     }
 }

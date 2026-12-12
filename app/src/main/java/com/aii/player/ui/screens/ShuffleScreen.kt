@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,7 +30,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -41,16 +43,15 @@ import com.aii.player.ui.theme.AccentCyan
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceHairline
-import com.aii.player.ui.theme.TextSecondary
 import com.aii.player.ui.theme.VideoRed
 
 private val ShufflePillShape = RoundedCornerShape(999.dp)
 
 /**
- * Dedicated Smart Shuffle tab (strictly separate from the main library order):
+ * Dedicated Smart Shuffle tab (strictly separate from main library order):
  * - Biases songs/videos unheard for >= 2 days to appear near the top with high probability
- * - Strictly separates Songs (Blue) and Videos (Red) — never mixes them together
- * - Supports both standard list and 24-item dense grid mode
+ * - Unified 1-tap toggle button switches between Songs (Blue) and Videos (Red) — never mixes them
+ * - Supports default 36-item dense grid and list view, with showArtistName on both Songs and Videos
  */
 @Composable
 fun ShuffleScreen(
@@ -69,7 +70,7 @@ fun ShuffleScreen(
     topContentPadding: Dp,
     bottomContentPadding: Dp,
     nestedScrollConnection: NestedScrollConnection,
-    onSelectKind: (ShuffleMediaKind) -> Unit,
+    onToggleKind: () -> Unit,
     onReshuffle: () -> Unit,
     onRequestPermission: () -> Unit,
     onPlaySong: (List<LibraryTrack>, Int) -> Unit,
@@ -81,7 +82,7 @@ fun ShuffleScreen(
     val header: @Composable () -> Unit = {
         ShuffleHeaderRow(
             mediaKind = mediaKind,
-            onSelectKind = onSelectKind,
+            onToggleKind = onToggleKind,
             onReshuffle = onReshuffle
         )
     }
@@ -114,6 +115,7 @@ fun ShuffleScreen(
             isScanning = isScanning,
             hasPermission = hasPermission,
             isDenseGridMode = isDenseGridMode,
+            showArtistName = showArtistName,
             showVideoThumbnails = showVideoThumbnails,
             topContentPadding = topContentPadding,
             bottomContentPadding = bottomContentPadding,
@@ -122,6 +124,7 @@ fun ShuffleScreen(
             onRequestPermission = onRequestPermission,
             onPlayVideo = { video -> onPlayVideo(shuffledVideos, video) },
             onLongPressVideo = onLongPressVideo,
+            groupShortsBelow = false,
             headerContent = header,
             modifier = modifier.fillMaxSize()
         )
@@ -131,34 +134,59 @@ fun ShuffleScreen(
 @Composable
 private fun ShuffleHeaderRow(
     mediaKind: ShuffleMediaKind,
-    onSelectKind: (ShuffleMediaKind) -> Unit,
+    onToggleKind: () -> Unit,
     onReshuffle: () -> Unit
 ) {
+    val isVideo = mediaKind == ShuffleMediaKind.VIDEOS
+    val activeColor by animateColorAsState(
+        targetValue = if (isVideo) VideoRed else SongBlue,
+        animationSpec = tween(160),
+        label = "shuffleModeColor"
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ShuffleKindChip(
-                label = "曲",
-                selected = mediaKind == ShuffleMediaKind.SONGS,
-                activeColor = SongBlue,
-                onClick = { onSelectKind(ShuffleMediaKind.SONGS) }
+        // Unified single toggle button for Songs <-> Videos (never mixed)
+        Row(
+            modifier = Modifier
+                .height(30.dp)
+                .clip(ShufflePillShape)
+                .background(activeColor.copy(alpha = 0.16f))
+                .border(0.6.dp, activeColor.copy(alpha = 0.75f), ShufflePillShape)
+                .clickable(onClick = onToggleKind)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isVideo) Icons.Rounded.VideoLibrary else Icons.Rounded.LibraryMusic,
+                contentDescription = null,
+                tint = activeColor,
+                modifier = Modifier.size(15.dp)
             )
-            ShuffleKindChip(
-                label = "動画",
-                selected = mediaKind == ShuffleMediaKind.VIDEOS,
-                activeColor = VideoRed,
-                onClick = { onSelectKind(ShuffleMediaKind.VIDEOS) }
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = if (isVideo) "動画" else "曲",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = activeColor
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Rounded.SwapHoriz,
+                contentDescription = null,
+                tint = activeColor.copy(alpha = 0.8f),
+                modifier = Modifier.size(13.dp)
             )
         }
 
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(30.dp)
                 .clip(CircleShape)
                 .background(BgDark)
                 .border(0.5.dp, SurfaceHairline, CircleShape)
@@ -168,45 +196,9 @@ private fun ShuffleHeaderRow(
             Icon(
                 imageVector = Icons.Rounded.Shuffle,
                 contentDescription = "シャッフル",
-                tint = if (mediaKind == ShuffleMediaKind.VIDEOS) VideoRed else AccentCyan,
-                modifier = Modifier.size(17.dp)
+                tint = if (isVideo) VideoRed else AccentCyan,
+                modifier = Modifier.size(16.dp)
             )
         }
-    }
-}
-
-@Composable
-private fun ShuffleKindChip(
-    label: String,
-    selected: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit
-) {
-    val bg by animateColorAsState(
-        targetValue = if (selected) activeColor.copy(alpha = 0.20f) else BgDark,
-        animationSpec = tween(150),
-        label = "shuffleChipBg"
-    )
-    val border by animateColorAsState(
-        targetValue = if (selected) activeColor else SurfaceHairline,
-        animationSpec = tween(150),
-        label = "shuffleChipBorder"
-    )
-    Box(
-        modifier = Modifier
-            .height(30.dp)
-            .clip(ShufflePillShape)
-            .background(bg)
-            .border(0.5.dp, border, ShufflePillShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) activeColor else TextSecondary
-        )
     }
 }

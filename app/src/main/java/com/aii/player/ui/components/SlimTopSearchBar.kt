@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,7 +30,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aii.player.ui.theme.AccentCyan
 import com.aii.player.ui.theme.BgDark
@@ -41,18 +41,20 @@ private val SlimSearchShape = RoundedCornerShape(999.dp)
 
 /**
  * Compact 34dp pure-OLED top bar:
- * [ Search trigger pill ]  [ 一覧 (24-item dense grid toggle) ]  [ Settings gear ]
+ * [ Search trigger pill ]  [ 非表示 icon-only ]  [ 一覧 icon-only ]  [ 設定 icon-only ]
  */
 @Composable
 fun SlimTopSearchBar(
     isDenseGridMode: Boolean,
+    hasHiddenItems: Boolean,
     onSearchClick: () -> Unit,
+    onOpenHiddenManager: () -> Unit,
     onToggleDenseGrid: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val gridBg by animateColorAsState(
-        targetValue = if (isDenseGridMode) AccentCyan.copy(alpha = 0.22f) else BgDark,
+        targetValue = if (isDenseGridMode) AccentCyan.copy(alpha = 0.20f) else BgDark,
         animationSpec = tween(160),
         label = "gridBtnBg"
     )
@@ -65,6 +67,11 @@ fun SlimTopSearchBar(
         targetValue = if (isDenseGridMode) AccentCyan else TextPrimary,
         animationSpec = tween(160),
         label = "gridBtnContent"
+    )
+    val hiddenTint by animateColorAsState(
+        targetValue = if (hasHiddenItems) AccentCyan else TextSecondary,
+        animationSpec = tween(160),
+        label = "hiddenBtnTint"
     )
 
     Row(
@@ -101,29 +108,41 @@ fun SlimTopSearchBar(
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        // 「一覧」 button: toggles 24-item compact portrait grid view
-        Row(
+        // Icon-only Hide Manager button placed immediately left of the Grid button
+        Box(
             modifier = Modifier
-                .height(34.dp)
-                .clip(SlimSearchShape)
-                .background(gridBg)
-                .border(0.5.dp, gridBorder, SlimSearchShape)
-                .clickable(onClick = onToggleDenseGrid)
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(if (hasHiddenItems) AccentCyan.copy(alpha = 0.14f) else BgDark)
+                .border(0.5.dp, if (hasHiddenItems) AccentCyan.copy(alpha = 0.55f) else SurfaceHairline, CircleShape)
+                .clickable(onClick = onOpenHiddenManager),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = if (isDenseGridMode) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                imageVector = Icons.Rounded.VisibilityOff,
+                contentDescription = "非表示",
+                tint = hiddenTint,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(5.dp))
+
+        // Icon-only 36-item Grid / List view toggle button (no text)
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(gridBg)
+                .border(0.5.dp, gridBorder, CircleShape)
+                .clickable(onClick = onToggleDenseGrid),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isDenseGridMode) Icons.Rounded.GridView else Icons.Rounded.ViewAgenda,
                 contentDescription = "一覧",
                 tint = gridContent,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "一覧",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = gridContent
+                modifier = Modifier.size(17.dp)
             )
         }
 

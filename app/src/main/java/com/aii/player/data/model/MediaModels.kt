@@ -42,7 +42,8 @@ data class VideoItem(
     val dateAddedSec: Long,
     val width: Int,
     val height: Int,
-    val relativePath: String
+    val relativePath: String,
+    val artist: String = ""
 ) {
     val durationText: String = formatCompactDuration(durationMs)
 }
@@ -137,7 +138,7 @@ object LibraryMergeEngine {
             result += LibraryTrack(
                 trackId = "pair:${audio.uriString}",
                 title = pair.customTitle?.takeIf { it.isNotBlank() } ?: audio.title,
-                subtitle = audio.artist,
+                subtitle = audio.artist.ifBlank { video.artist },
                 kind = TrackKind.PAIRED,
                 audioItem = audio,
                 videoItem = video,
@@ -168,7 +169,7 @@ object LibraryMergeEngine {
             result += LibraryTrack(
                 trackId = "video:${video.uriString}",
                 title = video.title,
-                subtitle = "",
+                subtitle = video.artist,
                 kind = TrackKind.VIDEO_LABELED,
                 audioItem = null,
                 videoItem = video,

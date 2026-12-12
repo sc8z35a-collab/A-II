@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -62,17 +63,17 @@ import com.aii.player.ui.theme.TextSecondary
 import com.aii.player.ui.theme.VideoRed
 
 private val RowShape = RoundedCornerShape(12.dp)
-private val GridTileShape = RoundedCornerShape(10.dp)
-private val BadgeShape = RoundedCornerShape(5.dp)
+private val GridTileShape = RoundedCornerShape(8.dp)
+private val BadgeShape = RoundedCornerShape(4.dp)
 private val ActiveRowColor = AccentCyan.copy(alpha = 0.14f)
 private val PairedBadgeBg = SongBlue.copy(alpha = 0.18f)
 private val VideoBadgeBg = VideoRed.copy(alpha = 0.18f)
 
 /**
- * Pure OLED black Song library view:
- * - No link buttons on rows (long-press opens link or small unlink confirmation)
- * - Song titles in SongBlue, standalone labeled video titles in VideoRed, paired badge = "リンク済"
- * - Supports both standard list and 24-item portrait 4-column dense grid view ("一覧")
+ * Pure OLED black Song / Favorites library view:
+ * - Default dense grid shows 36 items simultaneously on one screen (4 cols x 9 rows portrait / 9x4 landscape)
+ * - Song titles in SongBlue, video titles in VideoRed, paired badge = "リンク済"
+ * - Respects showArtistName and showVideoThumbnails across BOTH grid and list layouts
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -160,37 +161,51 @@ fun LibraryScreen(
                 }
             }
         } else if (isDenseGridMode) {
-            // 4 columns x ~6 rows = 24 items visible simultaneously on phone portrait screen
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 6.dp,
-                    end = 6.dp,
-                    top = topContentPadding + 2.dp,
-                    bottom = bottomContentPadding + 12.dp
-                ),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                if (headerContent != null) {
-                    item(key = "grid_header", span = { GridItemSpan(maxLineSpan) }) {
-                        headerContent()
+            // Exact 36-item viewport grid: 4 columns x 9 rows (portrait) / 9 columns x 4 rows (landscape)
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isLandscape = maxWidth > maxHeight
+                val columns = if (isLandscape) 9 else 4
+                val rowsOnScreen = if (isLandscape) 4 else 9
+                val rowSpacing = 3.dp
+                val headerAllowance = if (headerContent != null) 38.dp else 0.dp
+                val usableHeight = (maxHeight - topContentPadding - bottomContentPadding - headerAllowance)
+                    .coerceAtLeast(360.dp)
+                val tileHeight = ((usableHeight - rowSpacing * (rowsOnScreen - 1) - 4.dp) / rowsOnScreen)
+                    .coerceIn(58.dp, 92.dp)
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 4.dp,
+                        end = 4.dp,
+                        top = topContentPadding + 2.dp,
+                        bottom = bottomContentPadding + 10.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(rowSpacing)
+                ) {
+                    if (headerContent != null) {
+                        item(key = "grid_header", span = { GridItemSpan(maxLineSpan) }) {
+                            headerContent()
+                        }
                     }
-                }
-                gridItemsIndexed(
-                    items = tracks,
-                    key = { _, item -> item.trackId },
-                    contentType = { _, item -> item.kind }
-                ) { index, track ->
-                    LibraryTrackGridTile(
-                        track = track,
-                        isCurrent = track.trackId == currentTrackId,
-                        showVideoThumbnails = showVideoThumbnails,
-                        onClick = { onTrackClick(tracks, index) },
-                        onLongPress = { onTrackLongPress(track) },
-                        modifier = Modifier.animateItem()
-                    )
+                    gridItemsIndexed(
+                        items = tracks,
+                        key = { _, item -> item.trackId },
+                        contentType = { _, item -> item.kind }
+                    ) { index, track ->
+                        LibraryTrackGridTile(
+                            track = track,
+                            isCurrent = track.trackId == currentTrackId,
+                            tileHeight = tileHeight,
+                            showArtistName = showArtistName,
+                            showVideoThumbnails = showVideoThumbnails,
+                            onClick = { onTrackClick(tracks, index) },
+                            onLongPress = { onTrackLongPress(track) },
+                            modifier = Modifier.animateItem()
+                        )
+                    }
                 }
             }
         } else {
@@ -329,6 +344,8 @@ private fun LibraryTrackRow(
 private fun LibraryTrackGridTile(
     track: LibraryTrack,
     isCurrent: Boolean,
+    tileHeight: Dp,
+    showArtistName: Boolean,
     showVideoThumbnails: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
@@ -338,10 +355,12 @@ private fun LibraryTrackGridTile(
     val isVideoEntry = track.kind == TrackKind.VIDEO_LABELED
     val titleColor = if (isVideoEntry) VideoRed else SongBlue
     val showThumb = !track.isVideoThumbnail || showVideoThumbnails
+    val showArtistLine = showArtistName && track.subtitle.isNotBlank()
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .height(tileHeight)
             .clip(GridTileShape)
             .background(if (isCurrent) ActiveRowColor else BgDark)
             .border(0.5.dp, if (isCurrent) AccentCyan else SurfaceHairline, GridTileShape)
@@ -352,22 +371,23 @@ private fun LibraryTrackGridTile(
                     onLongPress()
                 }
             )
-            .padding(4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = 3.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = if (showThumb) Arrangement.SpaceBetween else Arrangement.Center
     ) {
         if (showThumb) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(74.dp),
+                    .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
                 MediaThumbnail(
                     uriString = track.thumbnailUri,
                     albumId = track.thumbnailAlbumId,
                     isVideo = track.isVideoThumbnail,
-                    size = 74.dp,
-                    cornerRadius = 7.dp,
+                    size = 56.dp,
+                    cornerRadius = 5.dp,
                     fallbackUriString = if (!track.isVideoThumbnail && showVideoThumbnails) {
                         track.videoItem?.uriString
                     } else {
@@ -378,8 +398,8 @@ private fun LibraryTrackGridTile(
                 if (track.kind == TrackKind.PAIRED) {
                     Text(
                         text = "リンク済",
-                        fontSize = 8.sp,
-                        lineHeight = 9.sp,
+                        fontSize = 7.sp,
+                        lineHeight = 8.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         modifier = Modifier
@@ -387,24 +407,33 @@ private fun LibraryTrackGridTile(
                             .padding(2.dp)
                             .clip(BadgeShape)
                             .background(AccentCyan.copy(alpha = 0.85f))
-                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                            .padding(horizontal = 2.dp, vertical = 0.5.dp)
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(2.dp))
         }
         Text(
             text = track.title,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            fontSize = 9.5.sp,
+            lineHeight = 11.sp,
             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
             color = titleColor,
-            maxLines = 2,
+            maxLines = if (showThumb) 1 else 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(25.dp)
+            modifier = Modifier.fillMaxWidth()
         )
+        if (showArtistLine) {
+            Text(
+                text = track.subtitle,
+                fontSize = 7.5.sp,
+                lineHeight = 9.sp,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }
 

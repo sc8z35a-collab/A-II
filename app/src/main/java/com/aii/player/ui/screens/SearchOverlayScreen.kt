@@ -132,7 +132,8 @@ fun SearchOverlayScreen(
             videos.forEach { video ->
                 if (video.uriString in matchedVideoUris) return@forEach
                 val matches = video.title.contains(trimmed, ignoreCase = true) ||
-                    video.displayName.contains(trimmed, ignoreCase = true)
+                    video.displayName.contains(trimmed, ignoreCase = true) ||
+                    video.artist.contains(trimmed, ignoreCase = true)
                 if (matches) {
                     result += SearchHit.VideoHit(video)
                 }
@@ -461,9 +462,19 @@ fun SearchOverlayScreen(
                                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                                         )
                                         Text(
-                                            text = video.durationText,
+                                            text = buildHighlightedText(
+                                                if (showArtistName && video.artist.isNotBlank()) {
+                                                    "${video.artist} • ${video.durationText}"
+                                                } else {
+                                                    video.durationText
+                                                },
+                                                query,
+                                                TextSecondary
+                                            ),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = TextSecondary
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }

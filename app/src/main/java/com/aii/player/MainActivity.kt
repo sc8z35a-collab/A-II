@@ -28,6 +28,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -52,6 +54,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Shuffle
@@ -89,14 +92,17 @@ import com.aii.player.data.model.TrackKind
 import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.MainTab
 import com.aii.player.ui.MainViewModel
+import com.aii.player.ui.MediaLibraryMode
 import com.aii.player.ui.components.MiniPlayerBar
 import com.aii.player.ui.components.PairLinkDialog
 import com.aii.player.ui.components.SlimTopSearchBar
 import com.aii.player.ui.components.UnlinkConfirmDialog
 import com.aii.player.ui.components.rememberScrollChromeState
+import com.aii.player.ui.screens.HiddenItemsScreen
 import com.aii.player.ui.screens.LibraryScreen
 import com.aii.player.ui.screens.NowPlayingScreen
 import com.aii.player.ui.screens.SearchOverlayScreen
+import com.aii.player.ui.screens.ShortsScreen
 import com.aii.player.ui.screens.ShuffleScreen
 import com.aii.player.ui.screens.VerificationScreen
 import com.aii.player.ui.screens.VideosScreen
@@ -162,9 +168,11 @@ class MainActivity : ComponentActivity() {
 
     internal fun canEnterVideoPipNow(): Boolean {
         val track = viewModel.currentTrack.value ?: return false
+        val isVideoViewportVisible = viewModel.isNowPlayingExpanded.value ||
+            viewModel.selectedTab.value == MainTab.SHORTS
         return viewModel.pipEnabled.value &&
             viewModel.isPlaying.value &&
-            viewModel.isNowPlayingExpanded.value &&
+            isVideoViewportVisible &&
             viewModel.currentMode.value == PlaybackMode.VIDEO &&
             track.hasVideo
     }
@@ -256,10 +264,16 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     }
 
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val mediaLibraryMode by viewModel.mediaLibraryMode.collectAsStateWithLifecycle()
+    val shortFeedVideos by viewModel.shortFeedVideos.collectAsStateWithLifecycle()
+    val activeShortUri by viewModel.activeShortUri.collectAsStateWithLifecycle()
+    val shortJumpNonce by viewModel.shortJumpNonce.collectAsStateWithLifecycle()
+    val isShortRandomMode by viewModel.isShortRandomMode.collectAsStateWithLifecycle()
     val shuffleMediaKind by viewModel.shuffleMediaKind.collectAsStateWithLifecycle()
     val shuffledSongs by viewModel.shuffledSongs.collectAsStateWithLifecycle()
     val shuffledVideos by viewModel.shuffledVideos.collectAsStateWithLifecycle()
     val isDenseGridMode by viewModel.isDenseGridMode.collectAsStateWithLifecycle()
+    val isHiddenManagerOpen by viewModel.isHiddenManagerOpen.collectAsStateWithLifecycle()
     val isSettingsOpen by viewModel.isSettingsOpen.collectAsStateWithLifecycle()
     val isSearchOpen by viewModel.isSearchOpen.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -273,6 +287,9 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val tracks by viewModel.libraryTracks.collectAsStateWithLifecycle()
     val audios by viewModel.audioItems.collectAsStateWithLifecycle()
     val videos by viewModel.videoItems.collectAsStateWithLifecycle()
+    val hiddenAudios by viewModel.hiddenAudioItems.collectAsStateWithLifecycle()
+    val hiddenVideos by viewModel.hiddenVideoItems.collectAsStateWithLifecycle()
+    val hiddenUris by viewModel.hiddenUris.collectAsStateWithLifecycle()
     val labeledVideoUris by viewModel.labeledVideoUris.collectAsStateWithLifecycle()
     val pairs by viewModel.pairs.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
@@ -295,24 +312,27 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     var unlinkConfirmRequest by remember { mutableStateOf<UnlinkConfirmRequest?>(null) }
     var lastBackPressElapsedMs by remember { mutableLongStateOf(0L) }
 
-    // Synchronize Android Picture-in-Picture params strictly for Video playback only
+    val isShortsTab = selectedTab == MainTab.SHORTS
+
+    // Synchronize Android Picture-in-Picture params strictly for Video playback (NowPlaying or Shorts)
     LaunchedEffect(
         pipEnabled,
         currentMode,
         currentTrack?.hasVideo,
         isNowPlayingExpanded,
+        isShortsTab,
         isPlaying,
         videoAspectRatio
     ) {
         val autoEnter = pipEnabled &&
             isPlaying &&
-            isNowPlayingExpanded &&
+            (isNowPlayingExpanded || isShortsTab) &&
             currentMode == PlaybackMode.VIDEO &&
             currentTrack?.hasVideo == true
         (context as? MainActivity)?.updatePipConfiguration(autoEnter, videoAspectRatio)
     }
 
-    // Build unified Favorites list (favorited songs in blue + favorited videos in red)
+    // Build unified Favorites list (favorited visible songs in blue + favorited visible videos in red)
     val favoriteTracks = remember(tracks, videos, favoriteKeys) {
         if (favoriteKeys.isEmpty()) {
             emptyList()
@@ -332,7 +352,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                     result += LibraryTrack(
                         trackId = "fav_video:${v.uriString}",
                         title = v.title,
-                        subtitle = "",
+                        subtitle = v.artist,
                         kind = TrackKind.VIDEO_LABELED,
                         audioItem = null,
                         videoItem = v,
@@ -388,7 +408,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
 
     // Continuous 120FPS scroll-driven top/bottom bar controller
     val chromeState = rememberScrollChromeState()
-    LaunchedEffect(selectedTab, isDenseGridMode) {
+    LaunchedEffect(selectedTab, mediaLibraryMode, isDenseGridMode) {
         chromeState.revealAll()
     }
 
@@ -439,16 +459,17 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         }
     }
 
-    // Back handler: close overlays smoothly first (PairLinkDialog has its own BackHandler to clear unsaved selection)
     BackHandler(enabled = pairDialogRequest == null) {
         when {
             unlinkConfirmRequest != null -> unlinkConfirmRequest = null
             isNowPlayingExpanded || playerExpandProgress > 0.05f -> animatePlayerSheetTo(false)
             isSearchOpen -> viewModel.setSearchOpen(false)
+            isHiddenManagerOpen -> viewModel.setHiddenManagerOpen(false)
             isSettingsOpen -> viewModel.setSettingsOpen(false)
             else -> {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastBackPressElapsedMs <= DOUBLE_BACK_EXIT_WINDOW_MS) {
+                    if (isShortsTab) viewModel.saveCurrentShortProgress()
                     (context as? Activity)?.finish()
                 } else {
                     lastBackPressElapsedMs = now
@@ -463,7 +484,9 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val topBarHeightDp = with(density) { chromeState.topBarHeightPx.toDp() }.coerceAtLeast(statusBarTopDp + 44.dp)
     val tabBarHeightDp = 38.dp
     val tabBarHeightPx = with(density) { tabBarHeightDp.toPx() }
-    val miniPlayerAllowanceDp = if (currentTrack != null) 64.dp else 0.dp
+    val shortsBottomChromeDp = navBarBottomDp + tabBarHeightDp
+    val showMiniPlayer = currentTrack != null && !isShortsTab
+    val miniPlayerAllowanceDp = if (showMiniPlayer) 64.dp else 0.dp
     val listBottomPaddingDp = navBarBottomDp + tabBarHeightDp + miniPlayerAllowanceDp
 
     fun computeEffectiveSheetVisibility(): Float {
@@ -478,10 +501,17 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         derivedStateOf { computeEffectiveSheetVisibility() > 0.002f && !isInPipMode }
     }
     val showPlayerSheet by remember {
-        derivedStateOf { playerExpandProgress > 0.001f || isNowPlayingExpanded || isInPipMode }
+        derivedStateOf {
+            playerExpandProgress > 0.001f ||
+                isNowPlayingExpanded ||
+                (isInPipMode && !isShortsTab)
+        }
     }
     val isPlayerFullyExpanded by remember {
-        derivedStateOf { (playerExpandProgress > 0.94f && playerDismissUpPx == 0f) || isInPipMode }
+        derivedStateOf {
+            (playerExpandProgress > 0.94f && playerDismissUpPx == 0f) ||
+                (isInPipMode && !isShortsTab)
+        }
     }
 
     Box(
@@ -491,43 +521,88 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             .clipToBounds()
             .onSizeChanged { rootHeightPx = it.height.toFloat().coerceAtLeast(1f) }
     ) {
-        // 1. Main Library / Shuffle / Favorites / Videos Viewport (hidden cleanly while in PiP)
-        if (!isInPipMode) {
+        // 1. Main Library (Songs <-> Videos) / Shorts / Shuffle / Favorites Viewport
+        if (!isInPipMode || isShortsTab) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val vis = computeEffectiveSheetVisibility()
+                        val vis = if (isInPipMode) 0f else computeEffectiveSheetVisibility()
                         val scale = 1f - 0.032f * vis
                         scaleX = scale
                         scaleY = scale
                     }
             ) {
                 AnimatedContent(
-                    targetState = selectedTab,
+                    targetState = Pair(selectedTab, mediaLibraryMode),
                     transitionSpec = {
-                        fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                        fadeIn(tween(150)) togetherWith fadeOut(tween(110))
                     },
                     label = "mainTabTransition"
-                ) { tab ->
+                ) { (tab, mode) ->
                     when (tab) {
-                        MainTab.LIBRARY -> LibraryScreen(
-                            tracks = tracks,
-                            currentTrackId = currentTrack?.trackId,
-                            isScanning = isScanning,
+                        MainTab.MEDIA -> when (mode) {
+                            MediaLibraryMode.SONGS -> LibraryScreen(
+                                tracks = tracks,
+                                currentTrackId = currentTrack?.trackId,
+                                isScanning = isScanning,
+                                hasPermission = hasMediaPermission,
+                                isDenseGridMode = isDenseGridMode,
+                                showArtistName = showArtistName,
+                                showVideoThumbnails = showVideoThumbnails,
+                                topContentPadding = topBarHeightDp,
+                                bottomContentPadding = listBottomPaddingDp,
+                                nestedScrollConnection = chromeState.nestedScrollConnection,
+                                onRefresh = viewModel::refreshMedia,
+                                onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
+                                onTrackClick = { list, index ->
+                                    viewModel.playFromList(list, index, PlaybackMode.AUDIO)
+                                },
+                                onTrackLongPress = ::handleTrackLongPress
+                            )
+
+                            MediaLibraryMode.VIDEOS -> VideosScreen(
+                                videos = videos,
+                                audios = audios,
+                                labeledVideoUris = labeledVideoUris,
+                                pairs = pairs,
+                                isScanning = isScanning,
+                                hasPermission = hasMediaPermission,
+                                isDenseGridMode = isDenseGridMode,
+                                showArtistName = showArtistName,
+                                showVideoThumbnails = showVideoThumbnails,
+                                topContentPadding = topBarHeightDp,
+                                bottomContentPadding = listBottomPaddingDp,
+                                nestedScrollConnection = chromeState.nestedScrollConnection,
+                                onRefresh = viewModel::refreshMedia,
+                                onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
+                                onPlayVideo = viewModel::playVideoDirectly,
+                                onLongPressVideo = ::handleVideoLongPress,
+                                groupShortsBelow = true
+                            )
+                        }
+
+                        MainTab.SHORTS -> ShortsScreen(
+                            shortVideos = shortFeedVideos,
+                            activeShortUri = activeShortUri,
+                            shortJumpNonce = shortJumpNonce,
+                            isRandomMode = isShortRandomMode,
+                            favoriteKeys = favoriteKeys,
+                            player = player,
+                            isPlaying = isPlaying,
+                            isInPipMode = isInPipMode,
                             hasPermission = hasMediaPermission,
-                            isDenseGridMode = isDenseGridMode,
                             showArtistName = showArtistName,
-                            showVideoThumbnails = showVideoThumbnails,
-                            topContentPadding = topBarHeightDp,
-                            bottomContentPadding = listBottomPaddingDp,
-                            nestedScrollConnection = chromeState.nestedScrollConnection,
-                            onRefresh = viewModel::refreshMedia,
+                            playbackAnchorFlow = viewModel.playbackAnchor,
+                            videoAspectRatioFlow = viewModel.videoAspectRatio,
+                            videoSurfaceRebindNonceFlow = viewModel.videoSurfaceRebindNonce,
+                            bottomChromePadding = shortsBottomChromeDp,
                             onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
-                            onTrackClick = { list, index ->
-                                viewModel.playFromList(list, index, PlaybackMode.AUDIO)
-                            },
-                            onTrackLongPress = ::handleTrackLongPress
+                            onActivePageChanged = viewModel::onShortPageChanged,
+                            onTogglePlayPause = { viewModel.coordinator.togglePlayPause() },
+                            onSeekTo = { viewModel.coordinator.seekTo(it) },
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onToggleRandomMode = viewModel::toggleShortRandomMode
                         )
 
                         MainTab.SHUFFLE -> ShuffleScreen(
@@ -546,7 +621,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             topContentPadding = topBarHeightDp,
                             bottomContentPadding = listBottomPaddingDp,
                             nestedScrollConnection = chromeState.nestedScrollConnection,
-                            onSelectKind = viewModel::selectShuffleMediaKind,
+                            onToggleKind = viewModel::toggleShuffleMediaKind,
                             onReshuffle = viewModel::reshuffleCurrent,
                             onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
                             onPlaySong = { list, index ->
@@ -583,153 +658,226 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             },
                             onTrackLongPress = ::handleTrackLongPress
                         )
+                    }
+                }
 
-                        MainTab.VIDEOS -> VideosScreen(
-                            videos = videos,
-                            audios = audios,
-                            labeledVideoUris = labeledVideoUris,
-                            pairs = pairs,
-                            isScanning = isScanning,
-                            hasPermission = hasMediaPermission,
+                // 2. Top Bar (hidden on immersive Shorts tab & PiP)
+                if (!isShortsTab && !isInPipMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .onSizeChanged { chromeState.topBarHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                            .graphicsLayer {
+                                val hidden = chromeState.topBarHidden
+                                translationY = -chromeState.topBarHeightPx * hidden
+                                alpha = (1f - hidden * 0.45f).coerceIn(0f, 1f)
+                            }
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to BgDark,
+                                    0.86f to BgDark.copy(alpha = 0.98f),
+                                    1.0f to Color.Transparent
+                                )
+                            )
+                    ) {
+                        SlimTopSearchBar(
                             isDenseGridMode = isDenseGridMode,
-                            showVideoThumbnails = showVideoThumbnails,
-                            topContentPadding = topBarHeightDp,
-                            bottomContentPadding = listBottomPaddingDp,
-                            nestedScrollConnection = chromeState.nestedScrollConnection,
-                            onRefresh = viewModel::refreshMedia,
-                            onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
-                            onPlayVideo = viewModel::playVideoDirectly,
-                            onLongPressVideo = ::handleVideoLongPress
+                            hasHiddenItems = hiddenUris.isNotEmpty(),
+                            onSearchClick = { viewModel.setSearchOpen(true) },
+                            onOpenHiddenManager = { viewModel.setHiddenManagerOpen(true) },
+                            onToggleDenseGrid = viewModel::toggleDenseGridMode,
+                            onOpenSettings = { viewModel.setSettingsOpen(true) }
                         )
                     }
                 }
 
-                // 2. Top Search + 一覧 + Settings Bar (GPU-translated smoothly on scroll down/up)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .onSizeChanged { chromeState.topBarHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                        .graphicsLayer {
-                            val hidden = chromeState.topBarHidden
-                            translationY = -chromeState.topBarHeightPx * hidden
-                            alpha = (1f - hidden * 0.45f).coerceIn(0f, 1f)
-                        }
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to BgDark,
-                                0.86f to BgDark.copy(alpha = 0.98f),
-                                1.0f to Color.Transparent
-                            )
-                        )
-                ) {
-                    SlimTopSearchBar(
-                        isDenseGridMode = isDenseGridMode,
-                        onSearchClick = { viewModel.setSearchOpen(true) },
-                        onToggleDenseGrid = viewModel::toggleDenseGridMode,
-                        onOpenSettings = { viewModel.setSettingsOpen(true) }
-                    )
-                }
-
-                // 3. Bottom Chrome Overlay: MiniPlayerBar + Ultra-slim 38dp icon-only BottomBar
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                ) {
-                    val activeTrack = currentTrack
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                // 3. Bottom Chrome Overlay: MiniPlayerBar (hidden on Shorts) + Ultra-slim 38dp 4-Tab BottomBar
+                if (!isInPipMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
                     ) {
-                        AnimatedVisibility(
-                            visible = activeTrack != null,
-                            enter = slideInVertically(
-                                initialOffsetY = { it },
-                                animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
-                            ) + fadeIn(tween(160)),
-                            exit = slideOutVertically(
-                                targetOffsetY = { it },
-                                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
-                            ) + fadeOut(tween(130))
+                        val activeTrack = currentTrack
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            if (activeTrack != null) {
-                                MiniPlayerBar(
-                                    track = activeTrack,
-                                    previousTrack = previousTrack,
-                                    nextTrack = nextTrack,
-                                    mode = currentMode,
-                                    isPlaying = isPlaying,
-                                    showArtistName = showArtistName,
-                                    showVideoThumbnails = showVideoThumbnails,
-                                    playbackAnchorFlow = viewModel.playbackAnchor,
-                                    onExpand = { animatePlayerSheetTo(true) },
-                                    onVerticalDragStart = {
-                                        isDraggingSheet = true
-                                        sheetAnimJob?.cancel()
-                                        playerDismissUpPx = 0f
-                                    },
-                                    onVerticalDragDelta = { deltaY ->
-                                        val h = rootHeightPx.coerceAtLeast(1f)
-                                        playerExpandProgress = (playerExpandProgress - deltaY / h).coerceIn(0f, 1f)
-                                    },
-                                    onVerticalDragEnd = { velocityY ->
-                                        isDraggingSheet = false
-                                        val h = rootHeightPx.coerceAtLeast(1f)
-                                        val shouldExpand = velocityY < -420f ||
-                                            (velocityY <= 240f && playerExpandProgress > 0.14f)
-                                        animatePlayerSheetTo(
-                                            expanded = shouldExpand,
-                                            velocityProgressPerSec = (-velocityY / h).coerceIn(-6f, 6f)
-                                        )
-                                    },
-                                    onTogglePlayPause = { viewModel.coordinator.togglePlayPause() },
-                                    onSkipNext = { viewModel.coordinator.skipNext() },
-                                    onSkipPrevious = { viewModel.coordinator.skipPrevious() },
-                                    modifier = Modifier.graphicsLayer {
-                                        val bottomOffset = tabBarHeightPx * chromeState.bottomBarHidden
-                                        val vis = computeEffectiveSheetVisibility()
-                                        val expandLift = -vis * 42f
-                                        translationY = bottomOffset + expandLift
-                                        alpha = (1f - vis * 3.2f).coerceIn(0f, 1f)
-                                    }
+                            AnimatedVisibility(
+                                visible = activeTrack != null && !isShortsTab,
+                                enter = slideInVertically(
+                                    initialOffsetY = { it },
+                                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
+                                ) + fadeIn(tween(160)),
+                                exit = slideOutVertically(
+                                    targetOffsetY = { it },
+                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
+                                ) + fadeOut(tween(130))
+                            ) {
+                                if (activeTrack != null) {
+                                    MiniPlayerBar(
+                                        track = activeTrack,
+                                        previousTrack = previousTrack,
+                                        nextTrack = nextTrack,
+                                        mode = currentMode,
+                                        isPlaying = isPlaying,
+                                        showArtistName = showArtistName,
+                                        showVideoThumbnails = showVideoThumbnails,
+                                        playbackAnchorFlow = viewModel.playbackAnchor,
+                                        onExpand = { animatePlayerSheetTo(true) },
+                                        onVerticalDragStart = {
+                                            isDraggingSheet = true
+                                            sheetAnimJob?.cancel()
+                                            playerDismissUpPx = 0f
+                                        },
+                                        onVerticalDragDelta = { deltaY ->
+                                            val h = rootHeightPx.coerceAtLeast(1f)
+                                            playerExpandProgress = (playerExpandProgress - deltaY / h).coerceIn(0f, 1f)
+                                        },
+                                        onVerticalDragEnd = { velocityY ->
+                                            isDraggingSheet = false
+                                            val h = rootHeightPx.coerceAtLeast(1f)
+                                            val shouldExpand = velocityY < -420f ||
+                                                (velocityY <= 240f && playerExpandProgress > 0.14f)
+                                            animatePlayerSheetTo(
+                                                expanded = shouldExpand,
+                                                velocityProgressPerSec = (-velocityY / h).coerceIn(-6f, 6f)
+                                            )
+                                        },
+                                        onTogglePlayPause = { viewModel.coordinator.togglePlayPause() },
+                                        onSkipNext = { viewModel.coordinator.skipNext() },
+                                        onSkipPrevious = { viewModel.coordinator.skipPrevious() },
+                                        modifier = Modifier.graphicsLayer {
+                                            val bottomOffset = tabBarHeightPx * chromeState.bottomBarHidden
+                                            val vis = computeEffectiveSheetVisibility()
+                                            val expandLift = -vis * 42f
+                                            translationY = bottomOffset + expandLift
+                                            alpha = (1f - vis * 3.2f).coerceIn(0f, 1f)
+                                        }
+                                    )
+                                }
+                            }
+
+                            // Ultra-slim 38dp icon-only bottom bar: [ 曲/動画トグル | SHORT | シャッフル | お気に入り ]
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clipToBounds()
+                            ) {
+                                SlimBottomBar(
+                                    selectedTab = selectedTab,
+                                    mediaLibraryMode = mediaLibraryMode,
+                                    isInteractive = isBottomBarInteractive || isShortsTab,
+                                    onSelectTab = viewModel::selectTab,
+                                    modifier = Modifier
+                                        .onSizeChanged { chromeState.bottomBarHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                                        .graphicsLayer {
+                                            val hidden = if (isShortsTab) 0f else chromeState.bottomBarHidden
+                                            translationY = tabBarHeightPx * hidden
+                                            alpha = (1f - hidden).coerceIn(0f, 1f)
+                                        }
                                 )
                             }
-                        }
 
-                        // Ultra-slim 38dp icon-only bottom bar: [ 曲(左) | シャッフル | お気に入り | 動画(右) ]
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clipToBounds()
-                        ) {
-                            SlimBottomBar(
-                                selectedTab = selectedTab,
-                                isInteractive = isBottomBarInteractive,
-                                onSelectTab = viewModel::selectTab,
+                            // Pure OLED black navigation bar safe inset
+                            Box(
                                 modifier = Modifier
-                                    .onSizeChanged { chromeState.bottomBarHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                                    .graphicsLayer {
-                                        val hidden = chromeState.bottomBarHidden
-                                        translationY = tabBarHeightPx * hidden
-                                        alpha = (1f - hidden).coerceIn(0f, 1f)
-                                    }
+                                    .fillMaxWidth()
+                                    .background(BgDark)
+                                    .navigationBarsPadding()
                             )
                         }
-
-                        // Pure OLED black navigation bar safe inset
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(BgDark)
-                                .navigationBarsPadding()
-                        )
                     }
                 }
             }
         }
 
-        // 4. Scrim behind rising fullscreen player sheet
+        // 4. Pure-black Search Overlay
+        AnimatedVisibility(
+            visible = isSearchOpen && !isInPipMode,
+            enter = fadeIn(tween(180)) + slideInVertically(
+                initialOffsetY = { it / 14 },
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f)
+            ),
+            exit = fadeOut(tween(150)) + slideOutVertically(
+                targetOffsetY = { it / 14 },
+                animationSpec = tween(150)
+            )
+        ) {
+            SearchOverlayScreen(
+                query = searchQuery,
+                searchHistory = searchHistory,
+                tracks = tracks,
+                videos = videos,
+                showArtistName = showArtistName,
+                showVideoThumbnails = showVideoThumbnails,
+                onQueryChange = viewModel::setSearchQuery,
+                onSubmitQuery = viewModel::commitSearchHistory,
+                onDeleteHistory = viewModel::removeSearchHistory,
+                onSelectTrack = { list, index ->
+                    viewModel.playFromList(list, index, PlaybackMode.AUDIO)
+                },
+                onSelectVideo = viewModel::playVideoDirectly,
+                onBack = { viewModel.setSearchOpen(false) }
+            )
+        }
+
+        // 5. App-local Hidden Manager Overlay (below NowPlaying so hidden videos play fullscreen cleanly)
+        AnimatedVisibility(
+            visible = isHiddenManagerOpen && !isInPipMode,
+            enter = slideInHorizontally(
+                initialOffsetX = { it / 3 },
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
+            ) + fadeIn(tween(170)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it / 3 },
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f)
+            ) + fadeOut(tween(150))
+        ) {
+            HiddenItemsScreen(
+                visibleAudios = audios,
+                visibleVideos = videos,
+                hiddenAudios = hiddenAudios,
+                hiddenVideos = hiddenVideos,
+                showArtistName = showArtistName,
+                showVideoThumbnails = showVideoThumbnails,
+                onHideItems = viewModel::hideItems,
+                onUnhideItems = viewModel::unhideItems,
+                onPlayHiddenVideo = viewModel::playHiddenVideo,
+                onPlayHiddenSong = viewModel::playHiddenSong,
+                onBack = { viewModel.setHiddenManagerOpen(false) }
+            )
+        }
+
+        // 6. Settings Overlay
+        AnimatedVisibility(
+            visible = isSettingsOpen && !isInPipMode,
+            enter = slideInHorizontally(
+                initialOffsetX = { it / 3 },
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
+            ) + fadeIn(tween(170)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it / 3 },
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f)
+            ) + fadeOut(tween(150))
+        ) {
+            VerificationScreen(
+                signalPath = signalPath,
+                report = verificationReport,
+                isVerifying = isVerifying,
+                showArtistName = showArtistName,
+                showVideoThumbnails = showVideoThumbnails,
+                pipEnabled = pipEnabled,
+                onToggleShowArtistName = viewModel::setShowArtistName,
+                onToggleShowVideoThumbnails = viewModel::setShowVideoThumbnails,
+                onTogglePipEnabled = viewModel::setPipEnabled,
+                onRunSelfTest = viewModel::runLosslessSelfTest,
+                onBack = { viewModel.setSettingsOpen(false) }
+            )
+        }
+
+        // 7. Scrim behind rising fullscreen player sheet
         if (showScrim) {
             Box(
                 modifier = Modifier
@@ -741,7 +889,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 5. Fullscreen Interactive NowPlaying Sheet (short-distance upward minimize, PiP-aware)
+        // 8. Fullscreen Interactive NowPlaying Sheet
         val activeTrack = currentTrack
         if (activeTrack != null && showPlayerSheet) {
             val isCurrentFav = activeTrack.favoriteKey in favoriteKeys ||
@@ -783,7 +931,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                     isDraggingSheet = false
                     val h = rootHeightPx.coerceAtLeast(1f)
                     if (playerDismissUpPx < -1f) {
-                        // Short effortless upward swipe (~5.5% screen height or gentle flick) minimizes cleanly
                         val shouldDismissUp = velocityY < -220f ||
                             (velocityY <= 180f && playerDismissUpPx < -h * 0.055f)
                         sheetAnimJob?.cancel()
@@ -847,64 +994,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 6. Pure-black Search Overlay (tap anywhere on black background to dismiss, red keyword highlights)
-        AnimatedVisibility(
-            visible = isSearchOpen && !isInPipMode,
-            enter = fadeIn(tween(180)) + slideInVertically(
-                initialOffsetY = { it / 14 },
-                animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f)
-            ),
-            exit = fadeOut(tween(150)) + slideOutVertically(
-                targetOffsetY = { it / 14 },
-                animationSpec = tween(150)
-            )
-        ) {
-            SearchOverlayScreen(
-                query = searchQuery,
-                searchHistory = searchHistory,
-                tracks = tracks,
-                videos = videos,
-                showArtistName = showArtistName,
-                showVideoThumbnails = showVideoThumbnails,
-                onQueryChange = viewModel::setSearchQuery,
-                onSubmitQuery = viewModel::commitSearchHistory,
-                onDeleteHistory = viewModel::removeSearchHistory,
-                onSelectTrack = { list, index ->
-                    viewModel.playFromList(list, index, PlaybackMode.AUDIO)
-                },
-                onSelectVideo = viewModel::playVideoDirectly,
-                onBack = { viewModel.setSearchOpen(false) }
-            )
-        }
-
-        // 7. Settings Overlay (artist/video-thumb/PiP toggles + pass/fail verification, crisp white text)
-        AnimatedVisibility(
-            visible = isSettingsOpen && !isInPipMode,
-            enter = slideInHorizontally(
-                initialOffsetX = { it / 3 },
-                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
-            ) + fadeIn(tween(170)),
-            exit = slideOutHorizontally(
-                targetOffsetX = { it / 3 },
-                animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f)
-            ) + fadeOut(tween(150))
-        ) {
-            VerificationScreen(
-                signalPath = signalPath,
-                report = verificationReport,
-                isVerifying = isVerifying,
-                showArtistName = showArtistName,
-                showVideoThumbnails = showVideoThumbnails,
-                pipEnabled = pipEnabled,
-                onToggleShowArtistName = viewModel::setShowArtistName,
-                onToggleShowVideoThumbnails = viewModel::setShowVideoThumbnails,
-                onTogglePipEnabled = viewModel::setPipEnabled,
-                onRunSelfTest = viewModel::runLosslessSelfTest,
-                onBack = { viewModel.setSettingsOpen(false) }
-            )
-        }
-
-        // 8. Compact Minimal Link Sheet Overlay (with Back-clears-selection & red match highlight)
+        // 9. Compact Minimal Inline-Search Link Sheet Overlay
         val req = pairDialogRequest
         if (req != null && !isInPipMode) {
             val favKey = req.favoriteKey
@@ -926,7 +1016,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 9. Small Centered Unlink Popup (shown when long-pressing an already-linked song or video)
+        // 10. Small Centered Unlink Popup
         val unlinkReq = unlinkConfirmRequest
         if (unlinkReq != null && !isInPipMode) {
             UnlinkConfirmDialog(
@@ -937,7 +1027,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 onUnlink = {
                     viewModel.unlinkPair(unlinkReq.audioUri)
                     unlinkConfirmRequest = null
-                    // Immediately reopen compact picker so user can choose a song/video again
                     pairDialogRequest = PairDialogRequest(
                         initialAudio = unlinkReq.reopenAudio,
                         initialVideo = unlinkReq.reopenVideo,
@@ -952,15 +1041,20 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
 
 /**
  * Ultra-slim 38dp icon-only pure OLED black bottom bar:
- * Left = 曲 (Blue), Center-Left = シャッフル, Center-Right = お気に入り, Right = 動画 (Red)
+ * 1. Unified 曲 <-> 動画 toggle (Blue music / Red video; tap toggles mode)
+ * 2. SHORT (vertical fullscreen short video feed)
+ * 3. シャッフル
+ * 4. お気に入り
  */
 @Composable
 private fun SlimBottomBar(
     selectedTab: MainTab,
+    mediaLibraryMode: MediaLibraryMode,
     isInteractive: Boolean,
     onSelectTab: (MainTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isVideoMode = mediaLibraryMode == MediaLibraryMode.VIDEOS
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -975,13 +1069,20 @@ private fun SlimBottomBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            SlimBottomIconItem(
-                icon = Icons.Rounded.LibraryMusic,
-                contentDescription = "曲",
-                selected = selectedTab == MainTab.LIBRARY,
-                activeColor = SongBlue,
+            SlimBottomMediaToggleItem(
+                isVideoMode = isVideoMode,
+                selected = selectedTab == MainTab.MEDIA,
                 enabled = isInteractive,
-                onClick = { onSelectTab(MainTab.LIBRARY) },
+                onClick = { onSelectTab(MainTab.MEDIA) },
+                modifier = Modifier.weight(1f)
+            )
+            SlimBottomIconItem(
+                icon = Icons.Rounded.Bolt,
+                contentDescription = "SHORT",
+                selected = selectedTab == MainTab.SHORTS,
+                activeColor = VideoRed,
+                enabled = isInteractive,
+                onClick = { onSelectTab(MainTab.SHORTS) },
                 modifier = Modifier.weight(1f)
             )
             SlimBottomIconItem(
@@ -1002,15 +1103,64 @@ private fun SlimBottomBar(
                 onClick = { onSelectTab(MainTab.FAVORITES) },
                 modifier = Modifier.weight(1f)
             )
-            SlimBottomIconItem(
-                icon = Icons.Rounded.VideoLibrary,
-                contentDescription = "動画",
-                selected = selectedTab == MainTab.VIDEOS,
-                activeColor = VideoRed,
-                enabled = isInteractive,
-                onClick = { onSelectTab(MainTab.VIDEOS) },
-                modifier = Modifier.weight(1f)
-            )
+        }
+    }
+}
+
+@Composable
+private fun SlimBottomMediaToggleItem(
+    isVideoMode: Boolean,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeColor = if (isVideoMode) VideoRed else SongBlue
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) activeColor else TextSecondary,
+        animationSpec = tween(150),
+        label = "mediaToggleColor"
+    )
+    val pillColor by animateColorAsState(
+        targetValue = if (selected) activeColor.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = tween(150),
+        label = "mediaTogglePill"
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = modifier
+            .height(32.dp)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(SlimTabPillShape)
+                .background(pillColor)
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedContent(
+                targetState = isVideoMode,
+                transitionSpec = {
+                    (scaleIn(initialScale = 0.8f, animationSpec = tween(130)) + fadeIn(tween(130))) togetherWith
+                        (scaleOut(targetScale = 0.8f, animationSpec = tween(100)) + fadeOut(tween(100)))
+                },
+                label = "mediaModeIconSwap"
+            ) { video ->
+                Icon(
+                    imageVector = if (video) Icons.Rounded.VideoLibrary else Icons.Rounded.LibraryMusic,
+                    contentDescription = if (video) "動画" else "曲",
+                    tint = contentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }
