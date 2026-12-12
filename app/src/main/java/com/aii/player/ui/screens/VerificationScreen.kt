@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +32,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -39,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,6 +52,9 @@ import com.aii.player.ui.theme.AccentCyan
 import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.FailMuted
 import com.aii.player.ui.theme.SurfaceDark
+import com.aii.player.ui.theme.SurfaceHairline
+import com.aii.player.ui.theme.TextPrimary
+import com.aii.player.ui.theme.TextSecondary
 import com.aii.player.ui.theme.VerifiedTeal
 
 @Immutable
@@ -61,13 +68,20 @@ private val VerifyRowShape = RoundedCornerShape(14.dp)
 private val VerifyBadgeShape = RoundedCornerShape(999.dp)
 
 /**
- * Settings overlay hosting strictly verification item names and 合格/不合格 verdicts.
+ * Settings overlay hosting display & PiP preferences (artist name, video thumbnails, video PiP)
+ * and pass/fail-only lossless verification items on true zero-emission OLED black.
  */
 @Composable
 fun VerificationScreen(
     signalPath: AudioSignalPathState,
     report: PipelineVerificationReport?,
     isVerifying: Boolean,
+    showArtistName: Boolean,
+    showVideoThumbnails: Boolean,
+    pipEnabled: Boolean,
+    onToggleShowArtistName: (Boolean) -> Unit,
+    onToggleShowVideoThumbnails: (Boolean) -> Unit,
+    onTogglePipEnabled: (Boolean) -> Unit,
     onRunSelfTest: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -107,13 +121,18 @@ fun VerificationScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "戻る")
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "戻る",
+                        tint = TextPrimary
+                    )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = "設定",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
                 )
             }
             IconButton(
@@ -127,7 +146,11 @@ fun VerificationScreen(
                         color = AccentCyan
                     )
                 } else {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "再検証")
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "再検証",
+                        tint = TextPrimary
+                    )
                 }
             }
         }
@@ -135,8 +158,29 @@ fun VerificationScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item(key = "toggle_artist") {
+                SettingToggleRow(
+                    label = "アーティスト名",
+                    checked = showArtistName,
+                    onCheckedChange = onToggleShowArtistName
+                )
+            }
+            item(key = "toggle_video_thumb") {
+                SettingToggleRow(
+                    label = "動画サムネイル",
+                    checked = showVideoThumbnails,
+                    onCheckedChange = onToggleShowVideoThumbnails
+                )
+            }
+            item(key = "toggle_pip") {
+                SettingToggleRow(
+                    label = "ピクチャインピクチャ",
+                    checked = pipEnabled,
+                    onCheckedChange = onTogglePipEnabled
+                )
+            }
             items(
                 items = rows,
                 key = { it.id },
@@ -147,14 +191,16 @@ fun VerificationScreen(
                         .fillMaxWidth()
                         .clip(VerifyRowShape)
                         .background(SurfaceDark)
-                        .padding(horizontal = 16.dp, vertical = 15.dp),
+                        .border(0.5.dp, SurfaceHairline, VerifyRowShape)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = item.name,
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        color = TextPrimary
                     )
                     VerdictBadge(passed = item.passed, isRunning = isVerifying && item.passed == null)
                 }
@@ -163,6 +209,42 @@ fun VerificationScreen(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(VerifyRowShape)
+            .background(SurfaceDark)
+            .border(0.5.dp, SurfaceHairline, VerifyRowShape)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            color = TextPrimary
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = AccentCyan,
+                uncheckedThumbColor = TextSecondary,
+                uncheckedTrackColor = SurfaceHairline,
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
     }
 }
 
@@ -216,6 +298,7 @@ private fun VerdictBadge(
             else -> {
                 Text(
                     text = "-",
+                    color = TextPrimary,
                     style = MaterialTheme.typography.labelLarge
                 )
             }

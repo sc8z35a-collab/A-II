@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -56,8 +57,10 @@ import com.aii.player.data.model.PlaybackMode
 import com.aii.player.playback.PlaybackAnchor
 import com.aii.player.ui.theme.AccentCyan
 import com.aii.player.ui.theme.BgDark
-import com.aii.player.ui.theme.SurfaceVariantDark
+import com.aii.player.ui.theme.SongBlue
+import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextSecondary
+import com.aii.player.ui.theme.VideoRed
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlinx.coroutines.Job
@@ -86,6 +89,8 @@ fun MiniPlayerBar(
     nextTrack: LibraryTrack?,
     mode: PlaybackMode,
     isPlaying: Boolean,
+    showArtistName: Boolean,
+    showVideoThumbnails: Boolean,
     playbackAnchorFlow: StateFlow<PlaybackAnchor>,
     onExpand: () -> Unit,
     onVerticalDragStart: () -> Unit,
@@ -115,8 +120,10 @@ fun MiniPlayerBar(
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .clip(MiniBarShape),
-        color = SurfaceVariantDark,
-        tonalElevation = 4.dp
+        shape = MiniBarShape,
+        color = BgDark,
+        border = BorderStroke(0.5.dp, SurfaceHairline),
+        tonalElevation = 0.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -272,6 +279,8 @@ fun MiniPlayerBar(
                         MiniTrackRowContent(
                             track = previousTrack,
                             mode = mode,
+                            showArtistName = showArtistName,
+                            showVideoThumbnails = showVideoThumbnails,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .graphicsLayer {
@@ -284,6 +293,8 @@ fun MiniPlayerBar(
                     MiniTrackRowContent(
                         track = track,
                         mode = mode,
+                        showArtistName = showArtistName,
+                        showVideoThumbnails = showVideoThumbnails,
                         modifier = Modifier
                             .fillMaxWidth()
                             .graphicsLayer {
@@ -296,6 +307,8 @@ fun MiniPlayerBar(
                         MiniTrackRowContent(
                             track = nextTrack,
                             mode = mode,
+                            showArtistName = showArtistName,
+                            showVideoThumbnails = showVideoThumbnails,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .graphicsLayer {
@@ -315,7 +328,7 @@ fun MiniPlayerBar(
             }
             SmoothMiniProgressLine(
                 playbackAnchorFlow = playbackAnchorFlow,
-                color = AccentCyan
+                color = if (mode == PlaybackMode.VIDEO || track.audioItem == null) VideoRed else AccentCyan
             )
         }
     }
@@ -325,22 +338,29 @@ fun MiniPlayerBar(
 private fun MiniTrackRowContent(
     track: LibraryTrack,
     mode: PlaybackMode,
+    showArtistName: Boolean,
+    showVideoThumbnails: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val showVideoThumb = (mode == PlaybackMode.VIDEO && track.hasVideo) || track.audioItem == null
+    val titleColor = if (showVideoThumb) VideoRed else SongBlue
+    val renderThumb = !showVideoThumb || showVideoThumbnails
+
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val showVideoThumb = (mode == PlaybackMode.VIDEO && track.hasVideo) || track.audioItem == null
-        MediaThumbnail(
-            uriString = track.uriForMode(if (showVideoThumb) PlaybackMode.VIDEO else PlaybackMode.AUDIO),
-            albumId = track.audioItem?.albumId,
-            isVideo = showVideoThumb,
-            size = 40.dp,
-            cornerRadius = 8.dp,
-            fallbackUriString = if (!showVideoThumb) track.videoItem?.uriString else null
-        )
-        Spacer(modifier = Modifier.width(10.dp))
+        if (renderThumb) {
+            MediaThumbnail(
+                uriString = track.uriForMode(if (showVideoThumb) PlaybackMode.VIDEO else PlaybackMode.AUDIO),
+                albumId = track.audioItem?.albumId,
+                isVideo = showVideoThumb,
+                size = 40.dp,
+                cornerRadius = 8.dp,
+                fallbackUriString = if (!showVideoThumb && showVideoThumbnails) track.videoItem?.uriString else null
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.Center
@@ -349,10 +369,11 @@ private fun MiniTrackRowContent(
                 text = track.title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (track.subtitle.isNotBlank()) {
+            if (showArtistName && track.subtitle.isNotBlank()) {
                 Text(
                     text = track.subtitle,
                     style = MaterialTheme.typography.labelSmall,

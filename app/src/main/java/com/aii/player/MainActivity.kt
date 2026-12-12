@@ -2,11 +2,14 @@ package com.aii.player
 
 import android.Manifest
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Rational
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -37,7 +40,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,15 +50,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -78,11 +79,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aii.player.data.model.AudioItem
+import com.aii.player.data.model.LibraryTrack
 import com.aii.player.data.model.PlaybackMode
 import com.aii.player.data.model.TrackKind
 import com.aii.player.data.model.VideoItem
@@ -91,18 +92,22 @@ import com.aii.player.ui.MainViewModel
 import com.aii.player.ui.components.MiniPlayerBar
 import com.aii.player.ui.components.PairLinkDialog
 import com.aii.player.ui.components.SlimTopSearchBar
+import com.aii.player.ui.components.UnlinkConfirmDialog
 import com.aii.player.ui.components.rememberScrollChromeState
 import com.aii.player.ui.screens.LibraryScreen
 import com.aii.player.ui.screens.NowPlayingScreen
 import com.aii.player.ui.screens.SearchOverlayScreen
+import com.aii.player.ui.screens.ShuffleScreen
 import com.aii.player.ui.screens.VerificationScreen
 import com.aii.player.ui.screens.VideosScreen
 import com.aii.player.ui.theme.AccentCyan
 import com.aii.player.ui.theme.AiiPlayerTheme
 import com.aii.player.ui.theme.BgDark
-import com.aii.player.ui.theme.SurfaceDark
-import com.aii.player.ui.theme.SurfaceVariantDark
+import com.aii.player.ui.theme.SongBlue
+import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextSecondary
+import com.aii.player.ui.theme.VideoRed
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -132,13 +137,71 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         viewModel.onAppBackgrounded()
     }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (canEnterVideoPipNow()) {
+            runCatching {
+                enterPictureInPictureMode(
+                    buildVideoPipParams(
+                        aspectRatio = viewModel.videoAspectRatio.value,
+                        autoEnter = true
+                    )
+                )
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        viewModel.setInPipMode(isInPictureInPictureMode)
+    }
+
+    internal fun canEnterVideoPipNow(): Boolean {
+        val track = viewModel.currentTrack.value ?: return false
+        return viewModel.pipEnabled.value &&
+            viewModel.isPlaying.value &&
+            viewModel.isNowPlayingExpanded.value &&
+            viewModel.currentMode.value == PlaybackMode.VIDEO &&
+            track.hasVideo
+    }
+
+    internal fun updatePipConfiguration(autoEnter: Boolean, aspectRatio: Float) {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        runCatching {
+            setPictureInPictureParams(buildVideoPipParams(aspectRatio, autoEnter))
+        }
+    }
+
+    private fun buildVideoPipParams(aspectRatio: Float, autoEnter: Boolean): PictureInPictureParams {
+        val clamped = aspectRatio.coerceIn(0.42f, 2.39f)
+        val rational = Rational((clamped * 1000f).roundToInt().coerceAtLeast(420), 1000)
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(rational)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
 }
 
 private data class PairDialogRequest(
     val initialAudio: AudioItem? = null,
     val initialVideo: VideoItem? = null,
-    val initialOffsetMs: Long = 0L,
-    val existingPairAudioUri: String? = null
+    val favoriteKey: String? = null
+)
+
+private data class UnlinkConfirmRequest(
+    val audioUri: String,
+    val title: String,
+    val isVideoSource: Boolean,
+    val favoriteKey: String,
+    val reopenAudio: AudioItem?,
+    val reopenVideo: VideoItem?
 )
 
 private val SlimTabPillShape = RoundedCornerShape(999.dp)
@@ -193,10 +256,20 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     }
 
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val shuffleMediaKind by viewModel.shuffleMediaKind.collectAsStateWithLifecycle()
+    val shuffledSongs by viewModel.shuffledSongs.collectAsStateWithLifecycle()
+    val shuffledVideos by viewModel.shuffledVideos.collectAsStateWithLifecycle()
+    val isDenseGridMode by viewModel.isDenseGridMode.collectAsStateWithLifecycle()
     val isSettingsOpen by viewModel.isSettingsOpen.collectAsStateWithLifecycle()
     val isSearchOpen by viewModel.isSearchOpen.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
+    val favoriteKeys by viewModel.favoriteKeys.collectAsStateWithLifecycle()
+    val showArtistName by viewModel.showArtistName.collectAsStateWithLifecycle()
+    val showVideoThumbnails by viewModel.showVideoThumbnails.collectAsStateWithLifecycle()
+    val pipEnabled by viewModel.pipEnabled.collectAsStateWithLifecycle()
+    val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
+
     val tracks by viewModel.libraryTracks.collectAsStateWithLifecycle()
     val audios by viewModel.audioItems.collectAsStateWithLifecycle()
     val videos by viewModel.videoItems.collectAsStateWithLifecycle()
@@ -210,6 +283,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val nextTrack by viewModel.nextTrack.collectAsStateWithLifecycle()
     val currentMode by viewModel.currentMode.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+    val videoAspectRatio by viewModel.videoAspectRatio.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val isNowPlayingExpanded by viewModel.isNowPlayingExpanded.collectAsStateWithLifecycle()
 
@@ -218,11 +292,103 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val isVerifying by viewModel.isVerifying.collectAsStateWithLifecycle()
 
     var pairDialogRequest by remember { mutableStateOf<PairDialogRequest?>(null) }
+    var unlinkConfirmRequest by remember { mutableStateOf<UnlinkConfirmRequest?>(null) }
     var lastBackPressElapsedMs by remember { mutableLongStateOf(0L) }
+
+    // Synchronize Android Picture-in-Picture params strictly for Video playback only
+    LaunchedEffect(
+        pipEnabled,
+        currentMode,
+        currentTrack?.hasVideo,
+        isNowPlayingExpanded,
+        isPlaying,
+        videoAspectRatio
+    ) {
+        val autoEnter = pipEnabled &&
+            isPlaying &&
+            isNowPlayingExpanded &&
+            currentMode == PlaybackMode.VIDEO &&
+            currentTrack?.hasVideo == true
+        (context as? MainActivity)?.updatePipConfiguration(autoEnter, videoAspectRatio)
+    }
+
+    // Build unified Favorites list (favorited songs in blue + favorited videos in red)
+    val favoriteTracks = remember(tracks, videos, favoriteKeys) {
+        if (favoriteKeys.isEmpty()) {
+            emptyList()
+        } else {
+            val result = ArrayList<LibraryTrack>()
+            val representedVideoUris = HashSet<String>()
+            for (t in tracks) {
+                val isFav = t.favoriteKey in favoriteKeys ||
+                    (t.videoItem?.uriString?.let { it in favoriteKeys } == true)
+                if (isFav) {
+                    result += t
+                    t.videoItem?.uriString?.let { representedVideoUris.add(it) }
+                }
+            }
+            for (v in videos) {
+                if (v.uriString in favoriteKeys && v.uriString !in representedVideoUris) {
+                    result += LibraryTrack(
+                        trackId = "fav_video:${v.uriString}",
+                        title = v.title,
+                        subtitle = "",
+                        kind = TrackKind.VIDEO_LABELED,
+                        audioItem = null,
+                        videoItem = v,
+                        videoOffsetMs = 0L,
+                        durationMs = v.durationMs,
+                        dateAddedSec = v.dateAddedSec
+                    )
+                }
+            }
+            result
+        }
+    }
+
+    fun handleTrackLongPress(track: LibraryTrack) {
+        val pairedAudioUri = if (track.isPaired) track.audioItem?.uriString else null
+        if (pairedAudioUri != null) {
+            unlinkConfirmRequest = UnlinkConfirmRequest(
+                audioUri = pairedAudioUri,
+                title = track.title,
+                isVideoSource = false,
+                favoriteKey = track.favoriteKey,
+                reopenAudio = track.audioItem,
+                reopenVideo = null
+            )
+        } else {
+            pairDialogRequest = PairDialogRequest(
+                initialAudio = track.audioItem,
+                initialVideo = track.videoItem,
+                favoriteKey = track.favoriteKey
+            )
+        }
+    }
+
+    fun handleVideoLongPress(video: VideoItem) {
+        val existingPair = pairs.firstOrNull { it.videoUri == video.uriString }
+        if (existingPair != null) {
+            unlinkConfirmRequest = UnlinkConfirmRequest(
+                audioUri = existingPair.audioUri,
+                title = video.title,
+                isVideoSource = true,
+                favoriteKey = existingPair.audioUri,
+                reopenAudio = null,
+                reopenVideo = video
+            )
+        } else {
+            pairDialogRequest = PairDialogRequest(
+                initialAudio = null,
+                initialVideo = video,
+                favoriteKey = video.uriString
+            )
+        }
+    }
 
     // Continuous 120FPS scroll-driven top/bottom bar controller
     val chromeState = rememberScrollChromeState()
-    LaunchedEffect(selectedTab) {
+    LaunchedEffect(selectedTab, isDenseGridMode) {
         chromeState.revealAll()
     }
 
@@ -273,10 +439,10 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         }
     }
 
-    // Back handler: close overlays smoothly first, then double-back on root exits app
-    BackHandler(enabled = true) {
+    // Back handler: close overlays smoothly first (PairLinkDialog has its own BackHandler to clear unsaved selection)
+    BackHandler(enabled = pairDialogRequest == null) {
         when {
-            pairDialogRequest != null -> pairDialogRequest = null
+            unlinkConfirmRequest != null -> unlinkConfirmRequest = null
             isNowPlayingExpanded || playerExpandProgress > 0.05f -> animatePlayerSheetTo(false)
             isSearchOpen -> viewModel.setSearchOpen(false)
             isSettingsOpen -> viewModel.setSettingsOpen(false)
@@ -294,10 +460,10 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
 
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val topBarHeightDp = with(density) { chromeState.topBarHeightPx.toDp() }.coerceAtLeast(statusBarTopDp + 48.dp)
-    val tabBarHeightDp = 46.dp
+    val topBarHeightDp = with(density) { chromeState.topBarHeightPx.toDp() }.coerceAtLeast(statusBarTopDp + 44.dp)
+    val tabBarHeightDp = 38.dp
     val tabBarHeightPx = with(density) { tabBarHeightDp.toPx() }
-    val miniPlayerAllowanceDp = if (currentTrack != null) 66.dp else 0.dp
+    val miniPlayerAllowanceDp = if (currentTrack != null) 64.dp else 0.dp
     val listBottomPaddingDp = navBarBottomDp + tabBarHeightDp + miniPlayerAllowanceDp
 
     fun computeEffectiveSheetVisibility(): Float {
@@ -309,13 +475,13 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         derivedStateOf { chromeState.bottomBarHidden < 0.92f }
     }
     val showScrim by remember {
-        derivedStateOf { computeEffectiveSheetVisibility() > 0.002f }
+        derivedStateOf { computeEffectiveSheetVisibility() > 0.002f && !isInPipMode }
     }
     val showPlayerSheet by remember {
-        derivedStateOf { playerExpandProgress > 0.001f || isNowPlayingExpanded }
+        derivedStateOf { playerExpandProgress > 0.001f || isNowPlayingExpanded || isInPipMode }
     }
     val isPlayerFullyExpanded by remember {
-        derivedStateOf { playerExpandProgress > 0.94f && playerDismissUpPx == 0f }
+        derivedStateOf { (playerExpandProgress > 0.94f && playerDismissUpPx == 0f) || isInPipMode }
     }
 
     Box(
@@ -325,224 +491,261 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             .clipToBounds()
             .onSizeChanged { rootHeightPx = it.height.toFloat().coerceAtLeast(1f) }
     ) {
-        // 1. Main Library & Videos Viewport (subtle 120FPS depth scale when player expands)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val vis = computeEffectiveSheetVisibility()
-                    val scale = 1f - 0.032f * vis
-                    scaleX = scale
-                    scaleY = scale
+        // 1. Main Library / Shuffle / Favorites / Videos Viewport (hidden cleanly while in PiP)
+        if (!isInPipMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val vis = computeEffectiveSheetVisibility()
+                        val scale = 1f - 0.032f * vis
+                        scaleX = scale
+                        scaleY = scale
+                    }
+            ) {
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        fadeIn(tween(160)) togetherWith fadeOut(tween(120))
+                    },
+                    label = "mainTabTransition"
+                ) { tab ->
+                    when (tab) {
+                        MainTab.LIBRARY -> LibraryScreen(
+                            tracks = tracks,
+                            currentTrackId = currentTrack?.trackId,
+                            isScanning = isScanning,
+                            hasPermission = hasMediaPermission,
+                            isDenseGridMode = isDenseGridMode,
+                            showArtistName = showArtistName,
+                            showVideoThumbnails = showVideoThumbnails,
+                            topContentPadding = topBarHeightDp,
+                            bottomContentPadding = listBottomPaddingDp,
+                            nestedScrollConnection = chromeState.nestedScrollConnection,
+                            onRefresh = viewModel::refreshMedia,
+                            onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
+                            onTrackClick = { list, index ->
+                                viewModel.playFromList(list, index, PlaybackMode.AUDIO)
+                            },
+                            onTrackLongPress = ::handleTrackLongPress
+                        )
+
+                        MainTab.SHUFFLE -> ShuffleScreen(
+                            mediaKind = shuffleMediaKind,
+                            shuffledSongs = shuffledSongs,
+                            shuffledVideos = shuffledVideos,
+                            allAudios = audios,
+                            labeledVideoUris = labeledVideoUris,
+                            pairs = pairs,
+                            currentTrackId = currentTrack?.trackId,
+                            isScanning = isScanning,
+                            hasPermission = hasMediaPermission,
+                            isDenseGridMode = isDenseGridMode,
+                            showArtistName = showArtistName,
+                            showVideoThumbnails = showVideoThumbnails,
+                            topContentPadding = topBarHeightDp,
+                            bottomContentPadding = listBottomPaddingDp,
+                            nestedScrollConnection = chromeState.nestedScrollConnection,
+                            onSelectKind = viewModel::selectShuffleMediaKind,
+                            onReshuffle = viewModel::reshuffleCurrent,
+                            onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
+                            onPlaySong = { list, index ->
+                                viewModel.playFromList(list, index, PlaybackMode.AUDIO)
+                            },
+                            onLongPressSong = ::handleTrackLongPress,
+                            onPlayVideo = { queue, video ->
+                                viewModel.playVideosFromQueue(queue, video)
+                            },
+                            onLongPressVideo = ::handleVideoLongPress
+                        )
+
+                        MainTab.FAVORITES -> LibraryScreen(
+                            tracks = favoriteTracks,
+                            currentTrackId = currentTrack?.trackId,
+                            isScanning = isScanning,
+                            hasPermission = hasMediaPermission,
+                            isDenseGridMode = isDenseGridMode,
+                            showArtistName = showArtistName,
+                            showVideoThumbnails = showVideoThumbnails,
+                            topContentPadding = topBarHeightDp,
+                            bottomContentPadding = listBottomPaddingDp,
+                            nestedScrollConnection = chromeState.nestedScrollConnection,
+                            onRefresh = viewModel::refreshMedia,
+                            onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
+                            onTrackClick = { list, index ->
+                                val picked = list[index]
+                                if (picked.audioItem == null && picked.videoItem != null) {
+                                    viewModel.playFromList(list, index, PlaybackMode.VIDEO)
+                                    viewModel.setNowPlayingExpanded(true)
+                                } else {
+                                    viewModel.playFromList(list, index, PlaybackMode.AUDIO)
+                                }
+                            },
+                            onTrackLongPress = ::handleTrackLongPress
+                        )
+
+                        MainTab.VIDEOS -> VideosScreen(
+                            videos = videos,
+                            audios = audios,
+                            labeledVideoUris = labeledVideoUris,
+                            pairs = pairs,
+                            isScanning = isScanning,
+                            hasPermission = hasMediaPermission,
+                            isDenseGridMode = isDenseGridMode,
+                            showVideoThumbnails = showVideoThumbnails,
+                            topContentPadding = topBarHeightDp,
+                            bottomContentPadding = listBottomPaddingDp,
+                            nestedScrollConnection = chromeState.nestedScrollConnection,
+                            onRefresh = viewModel::refreshMedia,
+                            onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
+                            onPlayVideo = viewModel::playVideoDirectly,
+                            onLongPressVideo = ::handleVideoLongPress
+                        )
+                    }
                 }
-        ) {
-            AnimatedContent(
-                targetState = selectedTab,
-                transitionSpec = {
-                    fadeIn(tween(170)) togetherWith fadeOut(tween(130))
-                },
-                label = "mainTabTransition"
-            ) { tab ->
-                when (tab) {
-                    MainTab.LIBRARY -> LibraryScreen(
-                        tracks = tracks,
-                        currentTrackId = currentTrack?.trackId,
-                        isScanning = isScanning,
-                        hasPermission = hasMediaPermission,
-                        topContentPadding = topBarHeightDp,
-                        bottomContentPadding = listBottomPaddingDp,
-                        nestedScrollConnection = chromeState.nestedScrollConnection,
-                        onRefresh = viewModel::refreshMedia,
-                        onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
-                        onTrackClick = { list, index ->
-                            viewModel.playFromList(list, index, PlaybackMode.AUDIO)
-                        },
-                        onTrackLongPress = { track ->
-                            if (track.kind == TrackKind.VIDEO_LABELED && track.videoItem != null) {
-                                viewModel.toggleVideoSongLabel(track.videoItem.uriString, false)
-                            } else {
-                                pairDialogRequest = PairDialogRequest(
-                                    initialAudio = track.audioItem,
-                                    initialVideo = track.videoItem,
-                                    initialOffsetMs = track.videoOffsetMs,
-                                    existingPairAudioUri = if (track.isPaired) track.audioItem?.uriString else null
+
+                // 2. Top Search + 一覧 + Settings Bar (GPU-translated smoothly on scroll down/up)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { chromeState.topBarHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                        .graphicsLayer {
+                            val hidden = chromeState.topBarHidden
+                            translationY = -chromeState.topBarHeightPx * hidden
+                            alpha = (1f - hidden * 0.45f).coerceIn(0f, 1f)
+                        }
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to BgDark,
+                                0.86f to BgDark.copy(alpha = 0.98f),
+                                1.0f to Color.Transparent
+                            )
+                        )
+                ) {
+                    SlimTopSearchBar(
+                        isDenseGridMode = isDenseGridMode,
+                        onSearchClick = { viewModel.setSearchOpen(true) },
+                        onToggleDenseGrid = viewModel::toggleDenseGridMode,
+                        onOpenSettings = { viewModel.setSettingsOpen(true) }
+                    )
+                }
+
+                // 3. Bottom Chrome Overlay: MiniPlayerBar + Ultra-slim 38dp icon-only BottomBar
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                ) {
+                    val activeTrack = currentTrack
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        AnimatedVisibility(
+                            visible = activeTrack != null,
+                            enter = slideInVertically(
+                                initialOffsetY = { it },
+                                animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
+                            ) + fadeIn(tween(160)),
+                            exit = slideOutVertically(
+                                targetOffsetY = { it },
+                                animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
+                            ) + fadeOut(tween(130))
+                        ) {
+                            if (activeTrack != null) {
+                                MiniPlayerBar(
+                                    track = activeTrack,
+                                    previousTrack = previousTrack,
+                                    nextTrack = nextTrack,
+                                    mode = currentMode,
+                                    isPlaying = isPlaying,
+                                    showArtistName = showArtistName,
+                                    showVideoThumbnails = showVideoThumbnails,
+                                    playbackAnchorFlow = viewModel.playbackAnchor,
+                                    onExpand = { animatePlayerSheetTo(true) },
+                                    onVerticalDragStart = {
+                                        isDraggingSheet = true
+                                        sheetAnimJob?.cancel()
+                                        playerDismissUpPx = 0f
+                                    },
+                                    onVerticalDragDelta = { deltaY ->
+                                        val h = rootHeightPx.coerceAtLeast(1f)
+                                        playerExpandProgress = (playerExpandProgress - deltaY / h).coerceIn(0f, 1f)
+                                    },
+                                    onVerticalDragEnd = { velocityY ->
+                                        isDraggingSheet = false
+                                        val h = rootHeightPx.coerceAtLeast(1f)
+                                        val shouldExpand = velocityY < -420f ||
+                                            (velocityY <= 240f && playerExpandProgress > 0.14f)
+                                        animatePlayerSheetTo(
+                                            expanded = shouldExpand,
+                                            velocityProgressPerSec = (-velocityY / h).coerceIn(-6f, 6f)
+                                        )
+                                    },
+                                    onTogglePlayPause = { viewModel.coordinator.togglePlayPause() },
+                                    onSkipNext = { viewModel.coordinator.skipNext() },
+                                    onSkipPrevious = { viewModel.coordinator.skipPrevious() },
+                                    modifier = Modifier.graphicsLayer {
+                                        val bottomOffset = tabBarHeightPx * chromeState.bottomBarHidden
+                                        val vis = computeEffectiveSheetVisibility()
+                                        val expandLift = -vis * 42f
+                                        translationY = bottomOffset + expandLift
+                                        alpha = (1f - vis * 3.2f).coerceIn(0f, 1f)
+                                    }
                                 )
                             }
-                        },
-                        onLinkClick = { track ->
-                            pairDialogRequest = PairDialogRequest(
-                                initialAudio = track.audioItem,
-                                initialVideo = track.videoItem,
-                                initialOffsetMs = track.videoOffsetMs,
-                                existingPairAudioUri = if (track.isPaired) track.audioItem?.uriString else null
-                            )
                         }
-                    )
 
-                    MainTab.VIDEOS -> VideosScreen(
-                        videos = videos,
-                        audios = audios,
-                        labeledVideoUris = labeledVideoUris,
-                        pairs = pairs,
-                        isScanning = isScanning,
-                        hasPermission = hasMediaPermission,
-                        topContentPadding = topBarHeightDp,
-                        bottomContentPadding = listBottomPaddingDp,
-                        nestedScrollConnection = chromeState.nestedScrollConnection,
-                        onRefresh = viewModel::refreshMedia,
-                        onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
-                        onToggleSongLabel = viewModel::toggleVideoSongLabel,
-                        onPlayVideo = viewModel::playVideoDirectly,
-                        onLinkVideoToAudio = { video ->
-                            val existingPair = pairs.firstOrNull { it.videoUri == video.uriString }
-                            val existingAudio = existingPair?.let { p -> audios.firstOrNull { it.uriString == p.audioUri } }
-                            pairDialogRequest = PairDialogRequest(
-                                initialAudio = existingAudio,
-                                initialVideo = video,
-                                initialOffsetMs = existingPair?.videoOffsetMs ?: 0L,
-                                existingPairAudioUri = existingPair?.audioUri
-                            )
-                        }
-                    )
-                }
-            }
-
-            // 2. Top Search + Settings Bar (GPU-translated smoothly on scroll down/up)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { chromeState.topBarHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                    .graphicsLayer {
-                        val hidden = chromeState.topBarHidden
-                        translationY = -chromeState.topBarHeightPx * hidden
-                        alpha = (1f - hidden * 0.45f).coerceIn(0f, 1f)
-                    }
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to BgDark,
-                            0.82f to BgDark.copy(alpha = 0.96f),
-                            1.0f to Color.Transparent
-                        )
-                    )
-            ) {
-                SlimTopSearchBar(
-                    onSearchClick = { viewModel.setSearchOpen(true) },
-                    onOpenSettings = { viewModel.setSettingsOpen(true) }
-                )
-            }
-
-            // 3. Bottom Chrome Overlay: MiniPlayerBar + SlimBottomBar (GPU-translated smoothly on scroll up/down)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-            ) {
-                val activeTrack = currentTrack
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    // Minimized Audio Bar: tracks bottom bar slide smoothly + swipe left/right/up at 120FPS
-                    AnimatedVisibility(
-                        visible = activeTrack != null,
-                        enter = slideInVertically(
-                            initialOffsetY = { it },
-                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
-                        ) + fadeIn(tween(160)),
-                        exit = slideOutVertically(
-                            targetOffsetY = { it },
-                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
-                        ) + fadeOut(tween(130))
-                    ) {
-                        if (activeTrack != null) {
-                            MiniPlayerBar(
-                                track = activeTrack,
-                                previousTrack = previousTrack,
-                                nextTrack = nextTrack,
-                                mode = currentMode,
-                                isPlaying = isPlaying,
-                                playbackAnchorFlow = viewModel.playbackAnchor,
-                                onExpand = { animatePlayerSheetTo(true) },
-                                onVerticalDragStart = {
-                                    isDraggingSheet = true
-                                    sheetAnimJob?.cancel()
-                                    playerDismissUpPx = 0f
-                                },
-                                onVerticalDragDelta = { deltaY ->
-                                    val h = rootHeightPx.coerceAtLeast(1f)
-                                    playerExpandProgress = (playerExpandProgress - deltaY / h).coerceIn(0f, 1f)
-                                },
-                                onVerticalDragEnd = { velocityY ->
-                                    isDraggingSheet = false
-                                    val h = rootHeightPx.coerceAtLeast(1f)
-                                    val shouldExpand = velocityY < -520f ||
-                                        (velocityY <= 260f && playerExpandProgress > 0.16f)
-                                    animatePlayerSheetTo(
-                                        expanded = shouldExpand,
-                                        velocityProgressPerSec = (-velocityY / h).coerceIn(-6f, 6f)
-                                    )
-                                },
-                                onTogglePlayPause = { viewModel.coordinator.togglePlayPause() },
-                                onSkipNext = { viewModel.coordinator.skipNext() },
-                                onSkipPrevious = { viewModel.coordinator.skipPrevious() },
-                                modifier = Modifier.graphicsLayer {
-                                    val bottomOffset = tabBarHeightPx * chromeState.bottomBarHidden
-                                    val vis = computeEffectiveSheetVisibility()
-                                    val expandLift = -vis * 42f
-                                    translationY = bottomOffset + expandLift
-                                    alpha = (1f - vis * 3.2f).coerceIn(0f, 1f)
-                                }
-                            )
-                        }
-                    }
-
-                    // Slim Bottom Bar (曲 / 動画): hides smoothly on scroll up, reveals on scroll down
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clipToBounds()
-                    ) {
-                        SlimBottomBar(
-                            selectedTab = selectedTab,
-                            isInteractive = isBottomBarInteractive,
-                            onSelectTab = viewModel::selectTab,
+                        // Ultra-slim 38dp icon-only bottom bar: [ 曲(左) | シャッフル | お気に入り | 動画(右) ]
+                        Box(
                             modifier = Modifier
-                                .onSizeChanged { chromeState.bottomBarHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                                .graphicsLayer {
-                                    val hidden = chromeState.bottomBarHidden
-                                    translationY = tabBarHeightPx * hidden
-                                    alpha = (1f - hidden).coerceIn(0f, 1f)
-                                }
+                                .fillMaxWidth()
+                                .clipToBounds()
+                        ) {
+                            SlimBottomBar(
+                                selectedTab = selectedTab,
+                                isInteractive = isBottomBarInteractive,
+                                onSelectTab = viewModel::selectTab,
+                                modifier = Modifier
+                                    .onSizeChanged { chromeState.bottomBarHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                                    .graphicsLayer {
+                                        val hidden = chromeState.bottomBarHidden
+                                        translationY = tabBarHeightPx * hidden
+                                        alpha = (1f - hidden).coerceIn(0f, 1f)
+                                    }
+                            )
+                        }
+
+                        // Pure OLED black navigation bar safe inset
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(BgDark)
+                                .navigationBarsPadding()
                         )
                     }
-
-                    // Pure-black system navigation bar safe inset
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(BgDark)
-                            .navigationBarsPadding()
-                    )
                 }
             }
         }
 
-        // 4. Scrim behind rising fullscreen player sheet (pure GPU alpha)
+        // 4. Scrim behind rising fullscreen player sheet
         if (showScrim) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = 0.65f * computeEffectiveSheetVisibility()
+                        alpha = 0.72f * computeEffectiveSheetVisibility()
                     }
                     .background(Color.Black)
             )
         }
 
-        // 5. Fullscreen Interactive NowPlaying Sheet (continuous 1:1 expand/collapse, zero skipped frames)
+        // 5. Fullscreen Interactive NowPlaying Sheet (short-distance upward minimize, PiP-aware)
         val activeTrack = currentTrack
         if (activeTrack != null && showPlayerSheet) {
+            val isCurrentFav = activeTrack.favoriteKey in favoriteKeys ||
+                (activeTrack.videoItem?.uriString?.let { it in favoriteKeys } == true)
             NowPlayingScreen(
                 track = activeTrack,
                 previousTrack = previousTrack,
@@ -551,8 +754,14 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 player = player,
                 isPlaying = isPlaying,
                 isFullyExpanded = isPlayerFullyExpanded,
+                isInPipMode = isInPipMode,
+                isFavorite = isCurrentFav,
+                showArtistName = showArtistName,
+                showVideoThumbnails = showVideoThumbnails,
                 playbackAnchorFlow = viewModel.playbackAnchor,
                 videoAspectRatioFlow = viewModel.videoAspectRatio,
+                videoSurfaceRebindNonceFlow = viewModel.videoSurfaceRebindNonce,
+                foregroundNonceFlow = viewModel.foregroundNonce,
                 repeatMode = repeatMode,
                 onCollapse = { animatePlayerSheetTo(false) },
                 onSheetDragStart = {
@@ -562,13 +771,11 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 onSheetDragDelta = { deltaY ->
                     val h = rootHeightPx.coerceAtLeast(1f)
                     if (playerDismissUpPx < 0f || (playerExpandProgress >= 0.999f && deltaY < 0f)) {
-                        // Swiping UP on NowPlayingScreen -> smoothly slides upward to reveal library
                         playerDismissUpPx = (playerDismissUpPx + deltaY).coerceIn(-h, 0f)
                         if (playerDismissUpPx >= 0f) {
                             playerDismissUpPx = 0f
                         }
                     } else {
-                        // Swiping DOWN on NowPlayingScreen -> smoothly collapses back into MiniPlayer
                         playerExpandProgress = (playerExpandProgress - deltaY / h).coerceIn(0f, 1f)
                     }
                 },
@@ -576,8 +783,9 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                     isDraggingSheet = false
                     val h = rootHeightPx.coerceAtLeast(1f)
                     if (playerDismissUpPx < -1f) {
-                        val shouldDismissUp = velocityY < -520f ||
-                            (velocityY <= 240f && playerDismissUpPx < -h * 0.16f)
+                        // Short effortless upward swipe (~5.5% screen height or gentle flick) minimizes cleanly
+                        val shouldDismissUp = velocityY < -220f ||
+                            (velocityY <= 180f && playerDismissUpPx < -h * 0.055f)
                         sheetAnimJob?.cancel()
                         sheetAnimJob = scope.launch {
                             if (shouldDismissUp) {
@@ -587,7 +795,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                     initialVelocity = velocityY,
                                     animationSpec = spring(
                                         dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = 380f
+                                        stiffness = 400f
                                     )
                                 ) { v, _ -> playerDismissUpPx = v }
                                 viewModel.setNowPlayingExpanded(false)
@@ -598,13 +806,13 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                     initialValue = playerDismissUpPx,
                                     targetValue = 0f,
                                     initialVelocity = velocityY,
-                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 380f)
+                                    animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f)
                                 ) { v, _ -> playerDismissUpPx = v }
                             }
                         }
                     } else {
-                        val shouldStayExpanded = velocityY < -260f ||
-                            (velocityY <= 520f && playerExpandProgress > 0.82f)
+                        val shouldStayExpanded = velocityY < -220f ||
+                            (velocityY <= 240f && playerExpandProgress > 0.90f)
                         animatePlayerSheetTo(
                             expanded = shouldStayExpanded,
                             velocityProgressPerSec = (-velocityY / h).coerceIn(-6f, 6f)
@@ -617,36 +825,31 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 onSkipNext = { viewModel.coordinator.skipNext() },
                 onSkipPrevious = { viewModel.coordinator.skipPrevious() },
                 onCycleRepeat = { viewModel.coordinator.cycleRepeatMode() },
-                onOpenPairDialog = {
-                    pairDialogRequest = PairDialogRequest(
-                        initialAudio = activeTrack.audioItem,
-                        initialVideo = activeTrack.videoItem,
-                        initialOffsetMs = activeTrack.videoOffsetMs,
-                        existingPairAudioUri = if (activeTrack.isPaired) activeTrack.audioItem?.uriString else null
-                    )
-                },
-                onAdjustOffset = { newOffset ->
-                    activeTrack.audioItem?.uriString?.let { audioUri ->
-                        viewModel.updatePairOffset(audioUri, newOffset)
-                    }
-                },
+                onToggleFavorite = { viewModel.toggleFavorite(activeTrack.favoriteKey) },
+                onOpenPairDialog = { handleTrackLongPress(activeTrack) },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val h = rootHeightPx.coerceAtLeast(1f)
-                        translationY = (1f - playerExpandProgress) * h + playerDismissUpPx
-                        val upFrac = (kotlin.math.abs(playerDismissUpPx) / h).coerceIn(0f, 1f)
-                        alpha = (1f - upFrac * 0.35f).coerceIn(0f, 1f)
-                        val cornerPx = (20.dp.toPx() * (1f - playerExpandProgress)).coerceAtLeast(0f)
-                        shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx)
-                        clip = cornerPx > 0.5f
+                        if (isInPipMode) {
+                            translationY = 0f
+                            alpha = 1f
+                            clip = false
+                        } else {
+                            val h = rootHeightPx.coerceAtLeast(1f)
+                            translationY = (1f - playerExpandProgress) * h + playerDismissUpPx
+                            val upFrac = (kotlin.math.abs(playerDismissUpPx) / h).coerceIn(0f, 1f)
+                            alpha = (1f - upFrac * 0.35f).coerceIn(0f, 1f)
+                            val cornerPx = (20.dp.toPx() * (1f - playerExpandProgress)).coerceAtLeast(0f)
+                            shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx)
+                            clip = cornerPx > 0.5f
+                        }
                     }
             )
         }
 
-        // 6. Pure-black Search Overlay (max 10 history with X delete, matching songs & videos only)
+        // 6. Pure-black Search Overlay (tap anywhere on black background to dismiss, red keyword highlights)
         AnimatedVisibility(
-            visible = isSearchOpen,
+            visible = isSearchOpen && !isInPipMode,
             enter = fadeIn(tween(180)) + slideInVertically(
                 initialOffsetY = { it / 14 },
                 animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f)
@@ -661,6 +864,8 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 searchHistory = searchHistory,
                 tracks = tracks,
                 videos = videos,
+                showArtistName = showArtistName,
+                showVideoThumbnails = showVideoThumbnails,
                 onQueryChange = viewModel::setSearchQuery,
                 onSubmitQuery = viewModel::commitSearchHistory,
                 onDeleteHistory = viewModel::removeSearchHistory,
@@ -672,9 +877,9 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 7. Settings Overlay (hosts verification pass/fail list)
+        // 7. Settings Overlay (artist/video-thumb/PiP toggles + pass/fail verification, crisp white text)
         AnimatedVisibility(
-            visible = isSettingsOpen,
+            visible = isSettingsOpen && !isInPipMode,
             enter = slideInHorizontally(
                 initialOffsetX = { it / 3 },
                 animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
@@ -688,34 +893,66 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 signalPath = signalPath,
                 report = verificationReport,
                 isVerifying = isVerifying,
+                showArtistName = showArtistName,
+                showVideoThumbnails = showVideoThumbnails,
+                pipEnabled = pipEnabled,
+                onToggleShowArtistName = viewModel::setShowArtistName,
+                onToggleShowVideoThumbnails = viewModel::setShowVideoThumbnails,
+                onTogglePipEnabled = viewModel::setPipEnabled,
                 onRunSelfTest = viewModel::runLosslessSelfTest,
                 onBack = { viewModel.setSettingsOpen(false) }
             )
         }
 
+        // 8. Compact Minimal Link Sheet Overlay (with Back-clears-selection & red match highlight)
         val req = pairDialogRequest
-        if (req != null) {
+        if (req != null && !isInPipMode) {
+            val favKey = req.favoriteKey
             PairLinkDialog(
                 initialAudio = req.initialAudio,
                 initialVideo = req.initialVideo,
-                initialOffsetMs = req.initialOffsetMs,
                 allAudios = audios,
                 allVideos = videos,
-                existingPairAudioUri = req.existingPairAudioUri,
-                onConfirm = { audioUri, videoUri, offsetMs ->
-                    viewModel.linkAudioAndVideo(audioUri, videoUri, offsetMs)
-                },
-                onUnlink = { audioUri ->
-                    viewModel.unlinkPair(audioUri)
+                showArtistName = showArtistName,
+                showVideoThumbnails = showVideoThumbnails,
+                isFavorite = favKey != null && favKey in favoriteKeys,
+                onToggleFavorite = favKey?.let { key -> { viewModel.toggleFavorite(key) } },
+                isVideoLabeledAsSong = req.initialVideo?.uriString?.let { it in labeledVideoUris } == true,
+                onToggleVideoSongLabel = viewModel::toggleVideoSongLabel,
+                onConfirm = { audioUri, videoUri ->
+                    viewModel.linkAudioAndVideo(audioUri, videoUri, 0L)
                 },
                 onDismiss = { pairDialogRequest = null }
+            )
+        }
+
+        // 9. Small Centered Unlink Popup (shown when long-pressing an already-linked song or video)
+        val unlinkReq = unlinkConfirmRequest
+        if (unlinkReq != null && !isInPipMode) {
+            UnlinkConfirmDialog(
+                title = unlinkReq.title,
+                isVideoSource = unlinkReq.isVideoSource,
+                isFavorite = unlinkReq.favoriteKey in favoriteKeys,
+                onToggleFavorite = { viewModel.toggleFavorite(unlinkReq.favoriteKey) },
+                onUnlink = {
+                    viewModel.unlinkPair(unlinkReq.audioUri)
+                    unlinkConfirmRequest = null
+                    // Immediately reopen compact picker so user can choose a song/video again
+                    pairDialogRequest = PairDialogRequest(
+                        initialAudio = unlinkReq.reopenAudio,
+                        initialVideo = unlinkReq.reopenVideo,
+                        favoriteKey = unlinkReq.reopenAudio?.uriString ?: unlinkReq.reopenVideo?.uriString
+                    )
+                },
+                onDismiss = { unlinkConfirmRequest = null }
             )
         }
     }
 }
 
 /**
- * Compact 46dp bottom bar with only Song and Video tabs (unified blue accent).
+ * Ultra-slim 38dp icon-only pure OLED black bottom bar:
+ * Left = 曲 (Blue), Center-Left = シャッフル, Center-Right = お気に入り, Right = 動画 (Red)
  */
 @Composable
 private fun SlimBottomBar(
@@ -727,29 +964,49 @@ private fun SlimBottomBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(SurfaceDark)
+            .background(BgDark)
     ) {
-        HorizontalDivider(color = SurfaceVariantDark, thickness = 0.5.dp)
+        HorizontalDivider(color = SurfaceHairline, thickness = 0.5.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp)
-                .padding(horizontal = 16.dp),
+                .height(38.dp)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            SlimBottomTabItem(
-                label = "曲",
+            SlimBottomIconItem(
                 icon = Icons.Rounded.LibraryMusic,
+                contentDescription = "曲",
                 selected = selectedTab == MainTab.LIBRARY,
+                activeColor = SongBlue,
                 enabled = isInteractive,
                 onClick = { onSelectTab(MainTab.LIBRARY) },
                 modifier = Modifier.weight(1f)
             )
-            SlimBottomTabItem(
-                label = "動画",
+            SlimBottomIconItem(
+                icon = Icons.Rounded.Shuffle,
+                contentDescription = "シャッフル",
+                selected = selectedTab == MainTab.SHUFFLE,
+                activeColor = AccentCyan,
+                enabled = isInteractive,
+                onClick = { onSelectTab(MainTab.SHUFFLE) },
+                modifier = Modifier.weight(1f)
+            )
+            SlimBottomIconItem(
+                icon = Icons.Rounded.Favorite,
+                contentDescription = "お気に入り",
+                selected = selectedTab == MainTab.FAVORITES,
+                activeColor = AccentCyan,
+                enabled = isInteractive,
+                onClick = { onSelectTab(MainTab.FAVORITES) },
+                modifier = Modifier.weight(1f)
+            )
+            SlimBottomIconItem(
                 icon = Icons.Rounded.VideoLibrary,
+                contentDescription = "動画",
                 selected = selectedTab == MainTab.VIDEOS,
+                activeColor = VideoRed,
                 enabled = isInteractive,
                 onClick = { onSelectTab(MainTab.VIDEOS) },
                 modifier = Modifier.weight(1f)
@@ -759,29 +1016,30 @@ private fun SlimBottomBar(
 }
 
 @Composable
-private fun SlimBottomTabItem(
-    label: String,
+private fun SlimBottomIconItem(
     icon: ImageVector,
+    contentDescription: String,
     selected: Boolean,
+    activeColor: Color,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val contentColor by animateColorAsState(
-        targetValue = if (selected) AccentCyan else TextSecondary,
-        animationSpec = tween(160),
+        targetValue = if (selected) activeColor else TextSecondary,
+        animationSpec = tween(150),
         label = "tabColor"
     )
     val pillColor by animateColorAsState(
-        targetValue = if (selected) AccentCyan.copy(alpha = 0.16f) else Color.Transparent,
-        animationSpec = tween(160),
+        targetValue = if (selected) activeColor.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = tween(150),
         label = "tabPill"
     )
     val interactionSource = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
-            .height(34.dp)
+            .height(32.dp)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -790,26 +1048,18 @@ private fun SlimBottomTabItem(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .clip(SlimTabPillShape)
                 .background(pillColor)
-                .padding(horizontal = 20.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
+                contentDescription = contentDescription,
                 tint = contentColor,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = contentColor
+                modifier = Modifier.size(20.dp)
             )
         }
     }

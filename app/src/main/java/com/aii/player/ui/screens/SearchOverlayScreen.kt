@@ -1,7 +1,10 @@
 package com.aii.player.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,10 +57,14 @@ import com.aii.player.data.model.LibraryTrack
 import com.aii.player.data.model.TrackKind
 import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.components.MediaThumbnail
+import com.aii.player.ui.components.buildHighlightedText
 import com.aii.player.ui.theme.AccentCyan
+import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceDark
+import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextPrimary
 import com.aii.player.ui.theme.TextSecondary
+import com.aii.player.ui.theme.VideoRed
 
 private val SearchPillShape = RoundedCornerShape(999.dp)
 private val ResultRowShape = RoundedCornerShape(12.dp)
@@ -77,8 +84,9 @@ private sealed interface SearchHit {
 
 /**
  * Fullscreen pure-black search overlay:
+ * - Tapping any blank black area returns immediately to the library list
  * - Empty query: shows ONLY the up-to-10 recent search history entries (each with right-side X delete button)
- * - Non-empty query: shows ONLY matching songs and videos (or "0件" if none match)
+ * - Non-empty query: shows ONLY matching songs (blue) and videos (red), or "0件" if none match
  */
 @Composable
 fun SearchOverlayScreen(
@@ -86,6 +94,8 @@ fun SearchOverlayScreen(
     searchHistory: List<String>,
     tracks: List<LibraryTrack>,
     videos: List<VideoItem>,
+    showArtistName: Boolean,
+    showVideoThumbnails: Boolean,
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
     onDeleteHistory: (String) -> Unit,
@@ -95,6 +105,7 @@ fun SearchOverlayScreen(
     modifier: Modifier = Modifier
 ) {
     val focusRequester = remember { FocusRequester() }
+    val searchPillInteraction = remember { MutableInteractionSource() }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -134,7 +145,9 @@ fun SearchOverlayScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) {}
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { onBack() })
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -164,6 +177,11 @@ fun SearchOverlayScreen(
                     .height(36.dp)
                     .clip(SearchPillShape)
                     .background(SurfaceDark)
+                    .border(0.5.dp, SurfaceHairline, SearchPillShape)
+                    .clickable(
+                        interactionSource = searchPillInteraction,
+                        indication = null
+                    ) {}
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -222,9 +240,13 @@ fun SearchOverlayScreen(
         }
 
         if (query.isBlank()) {
-            // Show ONLY saved search history (up to 10 items) with right-side X delete button
+            // Show ONLY saved search history (up to 10 items); tapping blank black space returns to list
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { onBack() })
+                    },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -276,7 +298,11 @@ fun SearchOverlayScreen(
             }
         } else if (hits.isEmpty()) {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { onBack() })
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -286,9 +312,13 @@ fun SearchOverlayScreen(
                 )
             }
         } else {
-            // Show ONLY matching songs & videos
+            // Show ONLY matching songs & videos; tapping blank black space returns to list
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { onBack() })
+                    },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
@@ -305,12 +335,24 @@ fun SearchOverlayScreen(
                     when (hit) {
                         is SearchHit.TrackHit -> {
                             val track = hit.track
+                            val isVideoItem = track.kind == TrackKind.VIDEO_LABELED
+                            val showThumb = !track.isVideoThumbnail || showVideoThumbnails
+                            val titleColor = if (isVideoItem) VideoRed else SongBlue
+                            val badge = when (track.kind) {
+                                TrackKind.PAIRED -> "リンク済"
+                                TrackKind.VIDEO_LABELED -> "動画"
+                                TrackKind.AUDIO_ONLY -> "曲"
+                            }
+                            val badgeColor = if (isVideoItem) VideoRed else SongBlue
+                            val metaText = if (showArtistName) track.metaLine else track.durationText
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItem()
                                     .clip(ResultRowShape)
                                     .background(SurfaceDark)
+                                    .border(0.5.dp, SurfaceHairline, ResultRowShape)
                                     .clickable {
                                         onSubmitQuery(query)
                                         onSelectTrack(tracks, hit.originalIndex)
@@ -319,20 +361,27 @@ fun SearchOverlayScreen(
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                MediaThumbnail(
-                                    uriString = track.thumbnailUri,
-                                    albumId = track.thumbnailAlbumId,
-                                    isVideo = track.isVideoThumbnail,
-                                    size = 46.dp,
-                                    cornerRadius = 9.dp,
-                                    fallbackUriString = if (!track.isVideoThumbnail) track.videoItem?.uriString else null
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
+                                if (showThumb) {
+                                    MediaThumbnail(
+                                        uriString = track.thumbnailUri,
+                                        albumId = track.thumbnailAlbumId,
+                                        isVideo = track.isVideoThumbnail,
+                                        size = 46.dp,
+                                        cornerRadius = 9.dp,
+                                        fallbackUriString = if (!track.isVideoThumbnail && showVideoThumbnails) {
+                                            track.videoItem?.uriString
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = track.title,
+                                        text = buildHighlightedText(track.title, query, titleColor),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
+                                        color = titleColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -340,23 +389,18 @@ fun SearchOverlayScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        val badge = when (track.kind) {
-                                            TrackKind.PAIRED -> "曲+動画"
-                                            TrackKind.VIDEO_LABELED -> "動画"
-                                            TrackKind.AUDIO_ONLY -> "曲"
-                                        }
                                         Text(
                                             text = badge,
-                                            color = AccentCyan,
+                                            color = badgeColor,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier
                                                 .clip(TagBadgeShape)
-                                                .background(AccentCyan.copy(alpha = 0.16f))
+                                                .background(badgeColor.copy(alpha = 0.16f))
                                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                                         )
                                         Text(
-                                            text = track.metaLine,
+                                            text = buildHighlightedText(metaText, query, TextSecondary),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = TextSecondary,
                                             maxLines = 1,
@@ -375,6 +419,7 @@ fun SearchOverlayScreen(
                                     .animateItem()
                                     .clip(ResultRowShape)
                                     .background(SurfaceDark)
+                                    .border(0.5.dp, SurfaceHairline, ResultRowShape)
                                     .clickable {
                                         onSubmitQuery(query)
                                         onSelectVideo(video)
@@ -383,18 +428,21 @@ fun SearchOverlayScreen(
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                MediaThumbnail(
-                                    uriString = video.uriString,
-                                    isVideo = true,
-                                    size = 46.dp,
-                                    cornerRadius = 9.dp
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
+                                if (showVideoThumbnails) {
+                                    MediaThumbnail(
+                                        uriString = video.uriString,
+                                        isVideo = true,
+                                        size = 46.dp,
+                                        cornerRadius = 9.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = video.title,
+                                        text = buildHighlightedText(video.title, query, VideoRed),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
+                                        color = VideoRed,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -404,12 +452,12 @@ fun SearchOverlayScreen(
                                     ) {
                                         Text(
                                             text = "動画",
-                                            color = AccentCyan,
+                                            color = VideoRed,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier
                                                 .clip(TagBadgeShape)
-                                                .background(AccentCyan.copy(alpha = 0.16f))
+                                                .background(VideoRed.copy(alpha = 0.16f))
                                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                                         )
                                         Text(

@@ -104,6 +104,9 @@ class PlaybackCoordinator(private val context: Context) {
     private val _videoAspectRatio = MutableStateFlow(16f / 9f)
     val videoAspectRatio: StateFlow<Float> = _videoAspectRatio.asStateFlow()
 
+    private val _videoSurfaceRebindNonce = MutableStateFlow(0)
+    val videoSurfaceRebindNonce: StateFlow<Int> = _videoSurfaceRebindNonce.asStateFlow()
+
     private val _repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
     val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
 
@@ -369,6 +372,9 @@ class PlaybackCoordinator(private val context: Context) {
 
         _currentTrack.value = targetTrack
         _currentMode.value = resolvedMode
+        if (resolvedMode == PlaybackMode.VIDEO) {
+            _videoSurfaceRebindNonce.value = _videoSurfaceRebindNonce.value + 1
+        }
         updateAdjacentTracks(explicitIndex = safeIndex)
         updateDiagnosticsMetadata(targetTrack, resolvedMode)
         syncAnchorNow()
@@ -407,6 +413,11 @@ class PlaybackCoordinator(private val context: Context) {
                 playbackParameters = PlaybackParameters.DEFAULT
                 repeatMode = _repeatMode.value
                 shuffleModeEnabled = _shuffleEnabled.value
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .clearVideoSizeConstraints()
+                    .setViewportSize(Int.MAX_VALUE, Int.MAX_VALUE, true)
+                    .setForceHighestSupportedBitrate(true)
+                    .build()
             }
 
         val analytics = AudioDiagnosticsMonitor.createAnalyticsListener(context)
@@ -464,7 +475,7 @@ class PlaybackCoordinator(private val context: Context) {
 
     /**
      * Seamless zero-dropout switch between Audio and Video:
-     * - Paired track: delegates to PlaybackService dual-player pre-decode handoff (0ms gap).
+     * - Paired track: delegates to PlaybackService dual-player pre-decode handoff with atomic Surface transfer.
      * - Standalone labeled video: merely attaches/detaches TextureView surface in UI while
      *   leaving the active MediaCodecAudioRenderer & AudioTrack completely untouched (0ms gap).
      */
@@ -478,6 +489,13 @@ class PlaybackCoordinator(private val context: Context) {
 
         trackModeOverrides[track.trackId] = resolvedTarget
         _currentMode.value = resolvedTarget
+        if (resolvedTarget == PlaybackMode.VIDEO) {
+            track.videoItem?.let { v ->
+                if (v.width > 0 && v.height > 0) {
+                    _videoAspectRatio.value = (v.width.toFloat() / v.height.toFloat()).coerceIn(0.25f, 4.0f)
+                }
+            }
+        }
 
         if (track.isPaired) {
             if (p is MediaController && p.isConnected) {
@@ -488,7 +506,7 @@ class PlaybackCoordinator(private val context: Context) {
                     putString(PlaybackService.EXTRA_TARGET_SUBTITLE, track.subtitle)
                     putString(PlaybackService.EXTRA_TARGET_MODE, resolvedTarget.name)
                     putString(PlaybackService.EXTRA_TARGET_TRACK_KIND, track.kind.name)
-                    putLong(PlaybackService.EXTRA_OFFSET_MS, track.videoOffsetMs)
+                    putLong(PlaybackService.EXTRA_OFFSET_MS, 0L)
                     putBoolean(PlaybackService.EXTRA_TO_VIDEO, resolvedTarget == PlaybackMode.VIDEO)
                     putLong(PlaybackService.EXTRA_TARGET_DURATION_MS, track.durationForMode(resolvedTarget))
                 }
@@ -496,6 +514,15 @@ class PlaybackCoordinator(private val context: Context) {
                     SessionCommand(PlaybackService.ACTION_SEAMLESS_SWITCH, Bundle.EMPTY),
                     args
                 )
+                // Re-trigger surface sync once the standby swap window completes
+                if (resolvedTarget == PlaybackMode.VIDEO) {
+                    scope.launch {
+                        delay(220L)
+                        if (_currentMode.value == PlaybackMode.VIDEO) {
+                            _videoSurfaceRebindNonce.value = _videoSurfaceRebindNonce.value + 1
+                        }
+                    }
+                }
             } else {
                 val currentIdx = p.currentMediaItemIndex
                 val count = p.mediaItemCount
@@ -503,11 +530,7 @@ class PlaybackCoordinator(private val context: Context) {
                     val wasPlaying = p.playWhenReady && p.playbackState != Player.STATE_ENDED
                     val curPos = p.currentPosition.coerceAtLeast(0L)
                     val targetDur = track.durationForMode(resolvedTarget)
-                    val targetPos = if (resolvedTarget == PlaybackMode.VIDEO) {
-                        SyncPositionCalculator.audioToVideoPositionMs(curPos, track.videoOffsetMs, targetDur)
-                    } else {
-                        SyncPositionCalculator.videoToAudioPositionMs(curPos, track.videoOffsetMs, targetDur)
-                    }
+                    val targetPos = SyncPositionCalculator.audioToVideoPositionMs(curPos, 0L, targetDur)
                     val replacement = buildMediaItem(track, resolvedTarget)
                     val queueCopy = List(count) { i ->
                         if (i == currentIdx) replacement else p.getMediaItemAt(i)
@@ -516,6 +539,9 @@ class PlaybackCoordinator(private val context: Context) {
                     p.setMediaItems(queueCopy, currentIdx, targetPos)
                     p.prepare()
                     if (wasPlaying) p.play() else p.pause()
+                    if (resolvedTarget == PlaybackMode.VIDEO) {
+                        _videoSurfaceRebindNonce.value = _videoSurfaceRebindNonce.value + 1
+                    }
                 }
             }
         }
