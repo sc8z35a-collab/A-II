@@ -34,10 +34,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aii.player.data.model.AudioSignalPathState
@@ -70,6 +72,12 @@ fun VerificationScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    LaunchedEffect(Unit) {
+        if (report == null && !isVerifying) {
+            onRunSelfTest()
+        }
+    }
+
     val rows = remember(signalPath.isStrictPassthroughValid, report) {
         val r48 = report?.results?.getOrNull(0)?.isBitExact
         val r44 = report?.results?.getOrNull(1)?.isBitExact
@@ -86,6 +94,7 @@ fun VerificationScreen(
         modifier = modifier
             .fillMaxSize()
             .background(BgDark)
+            .pointerInput(Unit) {}
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {

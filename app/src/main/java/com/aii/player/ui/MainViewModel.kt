@@ -132,12 +132,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.refreshAll()
             AudioDiagnosticsMonitor.refreshSystemOutput(app)
-            val targets = repository.libraryTracks.value.take(8).mapNotNull { track ->
+            FastThumbnailEngine.clearNegativeCache()
+            val targets = repository.libraryTracks.value.take(16).mapNotNull { track ->
                 track.thumbnailUri?.let { uri ->
                     FastThumbnailEngine.PrefetchTarget(
                         uriString = uri,
                         albumId = track.thumbnailAlbumId,
-                        isVideo = track.isVideoThumbnail
+                        isVideo = track.isVideoThumbnail,
+                        fallbackUriString = if (!track.isVideoThumbnail) track.videoItem?.uriString else null
                     )
                 }
             }
@@ -226,6 +228,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     PipelineVerifier.runFullVerificationSuite()
                 }
                 _verificationReport.value = report
+            } catch (t: Throwable) {
+                android.util.Log.e("AiiVerify", "Lossless verification failed", t)
             } finally {
                 _isVerifying.value = false
             }

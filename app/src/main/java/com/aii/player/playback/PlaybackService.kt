@@ -85,18 +85,33 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val sessionCallback = object : MediaSession.Callback {
-        override fun onConnect(
+        override fun onConnectAsync(
             session: MediaSession,
             controller: MediaSession.ControllerInfo
-        ): MediaSession.ConnectionResult {
-            val defaultResult = super.onConnect(session, controller)
-            val sessionCommands = defaultResult.availableSessionCommands.buildUpon()
-                .add(SessionCommand(ACTION_SEAMLESS_SWITCH, Bundle.EMPTY))
-                .build()
-            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+        ): ListenableFuture<MediaSession.ConnectionResult> {
+            val isOwnOrTrusted = controller.isTrusted || controller.packageName == packageName
+            val baseSessionCommands = if (isOwnOrTrusted) {
+                MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+            } else {
+                MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_COMMANDS
+            }
+            val sessionCommands = if (isOwnOrTrusted) {
+                baseSessionCommands.buildUpon()
+                    .add(SessionCommand(ACTION_SEAMLESS_SWITCH, Bundle.EMPTY))
+                    .build()
+            } else {
+                baseSessionCommands
+            }
+            val playerCommands = if (isOwnOrTrusted) {
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+            } else {
+                MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_PLAYER_COMMANDS
+            }
+            val result = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                 .setAvailableSessionCommands(sessionCommands)
-                .setAvailablePlayerCommands(defaultResult.availablePlayerCommands)
+                .setAvailablePlayerCommands(playerCommands)
                 .build()
+            return Futures.immediateFuture(result)
         }
 
         override fun onCustomCommand(
@@ -143,10 +158,10 @@ class PlaybackService : MediaSessionService() {
         val renderersFactory = LosslessRenderersFactory(this)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 4_000,
-                /* maxBufferMs = */ 12_000,
-                /* bufferForPlaybackMs = */ 200,
-                /* bufferForPlaybackAfterRebufferMs = */ 400
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 30_000,
+                /* bufferForPlaybackMs = */ 500,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_000
             )
             .setBackBuffer(
                 /* backBufferDurationMs = */ 0,
