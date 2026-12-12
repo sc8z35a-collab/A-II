@@ -16,8 +16,10 @@ import kotlinx.coroutines.withContext
 
 class LibraryRepository(context: Context) {
 
-    private val dbHelper = LibraryDatabaseHelper(context)
-    private val scanner = MediaStoreScanner(context)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val dbHelper = LibraryDatabaseHelper(appContext)
+    private val scanner = MediaStoreScanner(appContext)
 
     private val _audioItems = MutableStateFlow<List<AudioItem>>(emptyList())
     val audioItems: StateFlow<List<AudioItem>> = _audioItems.asStateFlow()
@@ -40,11 +42,43 @@ class LibraryRepository(context: Context) {
     private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
 
+    private val _favoriteKeys = MutableStateFlow<Set<String>>(emptySet())
+    val favoriteKeys: StateFlow<Set<String>> = _favoriteKeys.asStateFlow()
+
+    private val _playHistory = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val playHistory: StateFlow<Map<String, Long>> = _playHistory.asStateFlow()
+
+    private val _showArtistName = MutableStateFlow(prefs.getBoolean(KEY_SHOW_ARTIST, true))
+    val showArtistName: StateFlow<Boolean> = _showArtistName.asStateFlow()
+
+    private val _showVideoThumbnails = MutableStateFlow(prefs.getBoolean(KEY_SHOW_VIDEO_THUMBS, true))
+    val showVideoThumbnails: StateFlow<Boolean> = _showVideoThumbnails.asStateFlow()
+
+    private val _pipEnabled = MutableStateFlow(prefs.getBoolean(KEY_PIP_ENABLED, false))
+    val pipEnabled: StateFlow<Boolean> = _pipEnabled.asStateFlow()
+
+    fun setShowArtistName(enabled: Boolean) {
+        _showArtistName.value = enabled
+        prefs.edit().putBoolean(KEY_SHOW_ARTIST, enabled).apply()
+    }
+
+    fun setShowVideoThumbnails(enabled: Boolean) {
+        _showVideoThumbnails.value = enabled
+        prefs.edit().putBoolean(KEY_SHOW_VIDEO_THUMBS, enabled).apply()
+    }
+
+    fun setPipEnabled(enabled: Boolean) {
+        _pipEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_PIP_ENABLED, enabled).apply()
+    }
+
     suspend fun refreshAll() {
         _isScanning.value = true
         try {
             val (audios, videos, labels, pairList) = withContext(Dispatchers.IO) {
                 _searchHistory.value = dbHelper.getSearchHistory()
+                _favoriteKeys.value = dbHelper.getFavoriteKeys()
+                _playHistory.value = dbHelper.getPlayHistory()
                 Quadruple(
                     scanner.scanAudioFiles(),
                     scanner.scanVideoFiles(),
@@ -63,8 +97,27 @@ class LibraryRepository(context: Context) {
     }
 
     suspend fun loadSearchHistory() {
-        _searchHistory.value = withContext(Dispatchers.IO) {
-            dbHelper.getSearchHistory()
+        withContext(Dispatchers.IO) {
+            _searchHistory.value = dbHelper.getSearchHistory()
+            _favoriteKeys.value = dbHelper.getFavoriteKeys()
+            _playHistory.value = dbHelper.getPlayHistory()
+        }
+    }
+
+    suspend fun recordPlayed(itemKeys: Collection<String>) {
+        if (itemKeys.isEmpty()) return
+        val now = System.currentTimeMillis()
+        _playHistory.value = withContext(Dispatchers.IO) {
+            dbHelper.recordPlayed(itemKeys, now)
+            dbHelper.getPlayHistory()
+        }
+    }
+
+    suspend fun toggleFavorite(itemKey: String) {
+        val next = itemKey !in _favoriteKeys.value
+        _favoriteKeys.value = withContext(Dispatchers.IO) {
+            dbHelper.setFavorite(itemKey, next)
+            dbHelper.getFavoriteKeys()
         }
     }
 
@@ -137,4 +190,11 @@ class LibraryRepository(context: Context) {
         val third: C,
         val fourth: D
     )
+
+    companion object {
+        private const val PREFS_NAME = "aii_player_display_prefs"
+        private const val KEY_SHOW_ARTIST = "show_artist_name"
+        private const val KEY_SHOW_VIDEO_THUMBS = "show_video_thumbnails"
+        private const val KEY_PIP_ENABLED = "pip_enabled"
+    }
 }

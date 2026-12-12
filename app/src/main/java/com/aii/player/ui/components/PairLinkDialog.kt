@@ -1,18 +1,16 @@
 package com.aii.player.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,20 +18,25 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
@@ -41,22 +44,13 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,58 +58,147 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.aii.player.data.model.AudioItem
+import com.aii.player.data.model.LinkCandidate
 import com.aii.player.data.model.SmartLinkMatcher
 import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.theme.AccentCyan
-import com.aii.player.ui.theme.AccentRose
 import com.aii.player.ui.theme.BgDark
+import com.aii.player.ui.theme.SongBlue
 import com.aii.player.ui.theme.SurfaceDark
-import com.aii.player.ui.theme.SurfaceVariantDark
+import com.aii.player.ui.theme.SurfaceHairline
+import com.aii.player.ui.theme.TextPrimary
 import com.aii.player.ui.theme.TextSecondary
 import com.aii.player.ui.theme.VerifiedTeal
-import kotlin.math.abs
-import kotlin.math.roundToLong
+import com.aii.player.ui.theme.VideoRed
 
 private enum class LinkPickerTab {
     AUDIO,
     VIDEO
 }
 
-private val SheetCardShape = RoundedCornerShape(14.dp)
-private val CandidateRowShape = RoundedCornerShape(12.dp)
-private val RecommendBadgeShape = RoundedCornerShape(6.dp)
+private val CompactSlotShape = RoundedCornerShape(10.dp)
+private val CompactSearchShape = RoundedCornerShape(999.dp)
+private val CompactRowShape = RoundedCornerShape(10.dp)
+private val SheetTopShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+private val SmallDialogShape = RoundedCornerShape(16.dp)
 
 /**
- * Full-height ModalBottomSheet Link Studio:
- * - Side-by-side visual Audio <-> Video pair preview cards (tap either side to swap/pick)
- * - Smart candidate matching (title + duration proximity) surfacing likely matches first
- * - One-tap duration-delta offset sync + smooth slider + fine stepper buttons
+ * Small centered popup shown on long-pressing an ALREADY LINKED song or video:
+ * displays ONLY a compact unlink action ("リンク解除") + quick favorite toggle,
+ * then immediately re-opens selection on unlink.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UnlinkConfirmDialog(
+    title: String,
+    isVideoSource: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onUnlink: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = SmallDialogShape,
+            color = BgDark,
+            border = BorderStroke(0.75.dp, SurfaceHairline),
+            modifier = Modifier.widthIn(min = 216.dp, max = 276.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isVideoSource) VideoRed else SongBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = "お気に入り",
+                            tint = if (isFavorite) VideoRed else TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onUnlink,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VideoRed.copy(alpha = 0.20f),
+                        contentColor = VideoRed
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LinkOff,
+                        contentDescription = null,
+                        tint = VideoRed,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "リンク解除",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = VideoRed
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact minimal OLED-black Audio <-> Video link sheet overlay:
+ * - No "リンク" header title, no offset controls
+ * - Pressing Back once after picking a song/video before saving clears that selection instead of closing
+ * - Highlights search hits in vivid red via buildHighlightedText
+ * - Song text in SongBlue, Video text in VideoRed
+ */
 @Composable
 fun PairLinkDialog(
     initialAudio: AudioItem? = null,
     initialVideo: VideoItem? = null,
-    initialOffsetMs: Long = 0L,
     allAudios: List<AudioItem>,
     allVideos: List<VideoItem>,
-    existingPairAudioUri: String? = null,
-    onConfirm: (audioUri: String, videoUri: String, offsetMs: Long) -> Unit,
-    onUnlink: ((audioUri: String) -> Unit)? = null,
+    showArtistName: Boolean = true,
+    showVideoThumbnails: Boolean = true,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    isVideoLabeledAsSong: Boolean = false,
+    onToggleVideoSongLabel: ((videoUri: String, labeled: Boolean) -> Unit)? = null,
+    onConfirm: (audioUri: String, videoUri: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    var selectedAudioUri by remember { mutableStateOf(initialAudio?.uriString) }
-    var selectedVideoUri by remember { mutableStateOf(initialVideo?.uriString) }
-    var offsetMs by remember { mutableLongStateOf(initialOffsetMs) }
+    var selectedAudioUri by remember(initialAudio?.uriString) { mutableStateOf(initialAudio?.uriString) }
+    var selectedVideoUri by remember(initialVideo?.uriString) { mutableStateOf(initialVideo?.uriString) }
     var filterText by remember { mutableStateOf("") }
-    var activePicker by remember {
+    var activePicker by remember(initialAudio?.uriString, initialVideo?.uriString) {
         mutableStateOf(
             when {
                 initialAudio != null && initialVideo == null -> LinkPickerTab.VIDEO
@@ -123,6 +206,24 @@ fun PairLinkDialog(
                 else -> LinkPickerTab.VIDEO
             }
         )
+    }
+
+    // Pressing Back once after selecting a song (or unsaved video) clears selection before dismissing
+    BackHandler(enabled = true) {
+        when {
+            selectedAudioUri != null && (initialAudio == null || selectedAudioUri != initialAudio.uriString) -> {
+                selectedAudioUri = null
+                activePicker = LinkPickerTab.AUDIO
+            }
+            selectedVideoUri != null && (initialVideo == null || selectedVideoUri != initialVideo.uriString) -> {
+                selectedVideoUri = null
+                activePicker = LinkPickerTab.VIDEO
+            }
+            selectedAudioUri != null && selectedVideoUri == null && activePicker == LinkPickerTab.AUDIO -> {
+                selectedAudioUri = null
+            }
+            else -> onDismiss()
+        }
     }
 
     val selectedAudio = remember(selectedAudioUri, allAudios) {
@@ -133,13 +234,6 @@ fun PairLinkDialog(
     }
 
     val bothSelected = selectedAudio != null && selectedVideo != null
-    val durationDeltaMs = remember(selectedAudio, selectedVideo) {
-        if (selectedAudio != null && selectedVideo != null) {
-            selectedVideo.durationMs - selectedAudio.durationMs
-        } else {
-            0L
-        }
-    }
 
     val rankedVideos = remember(selectedAudio, allVideos, filterText) {
         if (selectedAudio != null) {
@@ -151,7 +245,7 @@ fun PairLinkDialog(
                         it.title.contains(filterText, ignoreCase = true) ||
                         it.displayName.contains(filterText, ignoreCase = true)
                 }
-                .map { com.aii.player.data.model.LinkCandidate(it, 0, false, 0L) }
+                .map { LinkCandidate(it, 0, false, 0L) }
         }
     }
 
@@ -165,76 +259,72 @@ fun PairLinkDialog(
                         it.title.contains(filterText, ignoreCase = true) ||
                         it.artist.contains(filterText, ignoreCase = true)
                 }
-                .map { com.aii.player.data.model.LinkCandidate(it, 0, false, 0L) }
+                .map { LinkCandidate(it, 0, false, 0L) }
         }
     }
 
     val linkIconScale by animateFloatAsState(
-        targetValue = if (bothSelected) 1.12f else 0.92f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (bothSelected) 1.08f else 0.92f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
         label = "linkIconScale"
     )
     val linkIconColor by animateColorAsState(
         targetValue = if (bothSelected) VerifiedTeal else TextSecondary,
-        animationSpec = tween(220),
+        animationSpec = tween(180),
         label = "linkIconColor"
     )
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = BgDark,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 10.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(SurfaceVariantDark)
-            )
-        }
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val sheetInteraction = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismiss),
+        contentAlignment = Alignment.BottomCenter
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.90f)
+                .fillMaxHeight(0.58f)
+                .clip(SheetTopShape)
+                .background(BgDark)
+                .border(0.75.dp, SurfaceHairline, SheetTopShape)
+                .clickable(interactionSource = sheetInteraction, indication = null) {}
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
+                .imePadding()
+                .padding(horizontal = 12.dp)
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 7.dp, bottom = 6.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "リンク",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                Box(
+                    modifier = Modifier
+                        .width(32.dp)
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(SurfaceHairline)
                 )
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "閉じる")
-                }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Side-by-side visual pair cards: [ Audio ] <-> [ Video ]
+            // Compact side-by-side pair slots (no title text) + compact favorite icon
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                PairSlotCard(
-                    label = "曲",
+                CompactSlotPill(
                     title = selectedAudio?.title,
-                    duration = selectedAudio?.durationText,
                     uriString = selectedAudio?.uriString,
                     albumId = selectedAudio?.albumId,
                     isVideo = false,
+                    showThumb = true,
                     isActivePicker = activePicker == LinkPickerTab.AUDIO,
-                    accent = AccentCyan,
+                    accent = SongBlue,
                     onClick = {
                         activePicker = LinkPickerTab.AUDIO
                         filterText = ""
@@ -244,7 +334,7 @@ fun PairLinkDialog(
 
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(24.dp)
                         .graphicsLayer {
                             scaleX = linkIconScale
                             scaleY = linkIconScale
@@ -257,153 +347,144 @@ fun PairLinkDialog(
                         imageVector = Icons.Rounded.SwapHoriz,
                         contentDescription = null,
                         tint = linkIconColor,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 }
 
-                PairSlotCard(
-                    label = "動画",
+                CompactSlotPill(
                     title = selectedVideo?.title,
-                    duration = selectedVideo?.durationText,
                     uriString = selectedVideo?.uriString,
                     albumId = null,
                     isVideo = true,
+                    showThumb = showVideoThumbnails,
                     isActivePicker = activePicker == LinkPickerTab.VIDEO,
-                    accent = AccentRose,
+                    accent = VideoRed,
                     onClick = {
                         activePicker = LinkPickerTab.VIDEO
                         filterText = ""
                     },
                     modifier = Modifier.weight(1f)
                 )
+
+                if (onToggleFavorite != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .border(0.5.dp, SurfaceHairline, CircleShape)
+                            .clickable(onClick = onToggleFavorite),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = "お気に入り",
+                            tint = if (isFavorite) VideoRed else TextSecondary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
             }
 
-            // Offset controls appear smoothly once both Audio & Video are picked
-            AnimatedVisibility(
-                visible = bothSelected,
-                enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)) + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Surface(
-                    color = SurfaceDark,
-                    shape = SheetCardShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "オフセット  ${formatOffsetMs(offsetMs)}",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AccentCyan
-                            )
-                            if (abs(durationDeltaMs) in 200L..30_000L) {
-                                Surface(
-                                    color = AccentCyan.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { offsetMs = durationDeltaMs }
-                                ) {
-                                    Text(
-                                        text = "尺差 ${formatOffsetMs(durationDeltaMs)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = AccentCyan,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                        }
+            Spacer(modifier = Modifier.height(7.dp))
 
-                        Slider(
-                            value = offsetMs.toFloat().coerceIn(-15_000f, 15_000f),
-                            onValueChange = { raw ->
-                                // Snap to 100ms increments for crisp control
-                                offsetMs = ((raw / 100f).roundToLong()) * 100L
-                            },
-                            valueRange = -15_000f..15_000f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = AccentCyan,
-                                activeTrackColor = AccentCyan,
-                                inactiveTrackColor = SurfaceVariantDark
-                            ),
+            // Slim search row + optional compact standalone video-as-song toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(32.dp)
+                        .clip(CompactSearchShape)
+                        .background(SurfaceDark)
+                        .border(0.5.dp, SurfaceHairline, CompactSearchShape)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = if (activePicker == LinkPickerTab.VIDEO) VideoRed else SongBlue,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (filterText.isEmpty()) {
+                            Text(
+                                text = if (activePicker == LinkPickerTab.VIDEO) "動画" else "曲",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                        BasicTextField(
+                            value = filterText,
+                            onValueChange = { filterText = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
+                            cursorBrush = SolidColor(AccentCyan),
                             modifier = Modifier.fillMaxWidth()
                         )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    }
+                    if (filterText.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .clickable { filterText = "" },
+                            contentAlignment = Alignment.Center
                         ) {
-                            FilledTonalButton(
-                                onClick = { offsetMs -= 1000L },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("-1s", style = MaterialTheme.typography.labelSmall) }
-                            FilledTonalButton(
-                                onClick = { offsetMs -= 100L },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("-0.1s", style = MaterialTheme.typography.labelSmall) }
-                            FilledTonalButton(
-                                onClick = { offsetMs = 0L },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("0", style = MaterialTheme.typography.labelSmall) }
-                            FilledTonalButton(
-                                onClick = { offsetMs += 100L },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("+0.1s", style = MaterialTheme.typography.labelSmall) }
-                            FilledTonalButton(
-                                onClick = { offsetMs += 1000L },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.weight(1f)
-                            ) { Text("+1s", style = MaterialTheme.typography.labelSmall) }
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (initialVideo != null && onToggleVideoSongLabel != null) {
+                    Surface(
+                        color = if (isVideoLabeledAsSong) AccentCyan.copy(alpha = 0.20f) else SurfaceDark,
+                        shape = CompactSearchShape,
+                        border = BorderStroke(0.5.dp, if (isVideoLabeledAsSong) AccentCyan else SurfaceHairline),
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(CompactSearchShape)
+                            .clickable {
+                                onToggleVideoSongLabel(initialVideo.uriString, !isVideoLabeledAsSong)
+                                onDismiss()
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isVideoLabeledAsSong) "曲解除" else "曲に追加",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isVideoLabeledAsSong) SongBlue else TextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Search bar for active side
-            OutlinedTextField(
-                value = filterText,
-                onValueChange = { filterText = it },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = if (filterText.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { filterText = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = null)
-                        }
-                    }
-                } else {
-                    null
-                },
-                placeholder = {
-                    Text(if (activePicker == LinkPickerTab.VIDEO) "動画を検索" else "曲を検索")
-                },
-                singleLine = true,
-                shape = SheetCardShape,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Smart-ranked candidate list
+            // Compact candidate list with RED keyword highlight
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(bottom = 8.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                contentPadding = PaddingValues(bottom = 4.dp)
             ) {
                 if (activePicker == LinkPickerTab.VIDEO) {
                     items(
@@ -412,15 +493,15 @@ fun PairLinkDialog(
                         contentType = { "video_cand" }
                     ) { cand ->
                         val video = cand.item
-                        CandidateRow(
+                        CompactCandidateRow(
                             title = video.title,
-                            durationText = video.durationText,
+                            subtitle = video.durationText,
+                            highlightQuery = filterText,
                             uriString = video.uriString,
                             albumId = null,
                             isVideo = true,
+                            showThumb = showVideoThumbnails,
                             isSelected = video.uriString == selectedVideoUri,
-                            isRecommended = cand.isRecommended,
-                            deltaMs = if (selectedAudio != null) cand.durationDeltaMs else null,
                             onClick = { selectedVideoUri = video.uriString },
                             modifier = Modifier.animateItem()
                         )
@@ -432,15 +513,20 @@ fun PairLinkDialog(
                         contentType = { "audio_cand" }
                     ) { cand ->
                         val audio = cand.item
-                        CandidateRow(
+                        val meta = if (showArtistName && audio.artist.isNotBlank()) {
+                            "${audio.artist} • ${audio.durationText}"
+                        } else {
+                            audio.durationText
+                        }
+                        CompactCandidateRow(
                             title = audio.title,
-                            durationText = audio.durationText,
+                            subtitle = meta,
+                            highlightQuery = filterText,
                             uriString = audio.uriString,
                             albumId = audio.albumId,
                             isVideo = false,
+                            showThumb = true,
                             isSelected = audio.uriString == selectedAudioUri,
-                            isRecommended = cand.isRecommended,
-                            deltaMs = if (selectedVideo != null) cand.durationDeltaMs else null,
                             onClick = { selectedAudioUri = audio.uriString },
                             modifier = Modifier.animateItem()
                         )
@@ -448,236 +534,166 @@ fun PairLinkDialog(
                 }
             }
 
-            // Bottom action bar
-            Row(
+            // Slim save button
+            Button(
+                enabled = bothSelected,
+                onClick = {
+                    val aUri = selectedAudioUri
+                    val vUri = selectedVideoUri
+                    if (aUri != null && vUri != null) {
+                        onConfirm(aUri, vUri)
+                        onDismiss()
+                    }
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentCyan,
+                    contentColor = Color.White,
+                    disabledContainerColor = SurfaceHairline,
+                    disabledContentColor = TextSecondary
+                ),
+                contentPadding = PaddingValues(vertical = 0.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(vertical = 7.dp)
+                    .height(36.dp)
             ) {
-                if (existingPairAudioUri != null && onUnlink != null) {
-                    OutlinedButton(
-                        onClick = {
-                            onUnlink(existingPairAudioUri)
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(0.4f)
-                    ) {
-                        Icon(Icons.Rounded.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("解除")
-                    }
-                }
-
-                Button(
-                    enabled = bothSelected,
-                    onClick = {
-                        val aUri = selectedAudioUri
-                        val vUri = selectedVideoUri
-                        if (aUri != null && vUri != null) {
-                            onConfirm(aUri, vUri, offsetMs)
-                            onDismiss()
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AccentCyan,
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.weight(0.6f)
-                ) {
-                    Text("保存", fontWeight = FontWeight.Bold)
-                }
+                Text(
+                    text = "保存",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
 }
 
 @Composable
-private fun PairSlotCard(
-    label: String,
+private fun CompactSlotPill(
     title: String?,
-    duration: String?,
     uriString: String?,
     albumId: Long?,
     isVideo: Boolean,
+    showThumb: Boolean,
     isActivePicker: Boolean,
     accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val borderColor by animateColorAsState(
-        targetValue = if (isActivePicker) accent else SurfaceVariantDark,
-        animationSpec = tween(180),
+        targetValue = if (isActivePicker) accent else SurfaceHairline,
+        animationSpec = tween(160),
         label = "slotBorder"
     )
     Surface(
         modifier = modifier
-            .clip(SheetCardShape)
+            .height(40.dp)
+            .clip(CompactSlotShape)
             .clickable(onClick = onClick),
-        shape = SheetCardShape,
-        color = if (isActivePicker) accent.copy(alpha = 0.10f) else SurfaceDark,
-        border = BorderStroke(1.5.dp, borderColor)
+        shape = CompactSlotShape,
+        color = if (isActivePicker) accent.copy(alpha = 0.12f) else SurfaceDark,
+        border = BorderStroke(0.75.dp, borderColor)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(10.dp),
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (uriString != null) {
+            if (uriString != null && showThumb) {
                 MediaThumbnail(
                     uriString = uriString,
                     albumId = albumId,
                     isVideo = isVideo,
-                    size = 42.dp,
-                    cornerRadius = 8.dp
+                    size = 26.dp,
+                    cornerRadius = 5.dp
                 )
             } else {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(SurfaceVariantDark),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isVideo) Icons.Rounded.Movie else Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accent,
-                    fontWeight = FontWeight.Bold
+                Icon(
+                    imageVector = if (isVideo) Icons.Rounded.Movie else Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(15.dp)
                 )
-                Text(
-                    text = title ?: "選択",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = if (title != null) Color.White else TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (duration != null) {
-                    Text(
-                        text = duration,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary
-                    )
-                }
             }
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = title ?: if (isVideo) "動画" else "曲",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (title != null) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (title != null) accent else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
 
 @Composable
-private fun CandidateRow(
+private fun CompactCandidateRow(
     title: String,
-    durationText: String,
+    subtitle: String,
+    highlightQuery: String,
     uriString: String,
     albumId: Long?,
     isVideo: Boolean,
+    showThumb: Boolean,
     isSelected: Boolean,
-    isRecommended: Boolean,
-    deltaMs: Long?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accent = if (isVideo) AccentRose else AccentCyan
+    val accent = if (isVideo) VideoRed else SongBlue
     val bgColor by animateColorAsState(
         targetValue = if (isSelected) accent.copy(alpha = 0.16f) else SurfaceDark,
-        animationSpec = tween(140),
+        animationSpec = tween(130),
         label = "candBg"
     )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(CandidateRowShape)
+            .clip(CompactRowShape)
             .background(bgColor)
+            .border(0.5.dp, if (isSelected) accent.copy(alpha = 0.5f) else SurfaceHairline, CompactRowShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 7.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MediaThumbnail(
-            uriString = uriString,
-            albumId = albumId,
-            isVideo = isVideo,
-            size = 46.dp,
-            cornerRadius = 8.dp
-        )
-        Spacer(modifier = Modifier.width(10.dp))
+        if (showThumb) {
+            MediaThumbnail(
+                uriString = uriString,
+                albumId = albumId,
+                isVideo = isVideo,
+                size = 32.dp,
+                cornerRadius = 6.dp
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
+                text = buildHighlightedText(title, highlightQuery, accent),
+                style = MaterialTheme.typography.bodySmall,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = accent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (isRecommended) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RecommendBadgeShape)
-                            .background(VerifiedTeal.copy(alpha = 0.18f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = VerifiedTeal,
-                            modifier = Modifier.size(11.dp)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = "候補",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VerifiedTeal,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Text(
-                    text = durationText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary
-                )
-                if (deltaMs != null && abs(deltaMs) >= 1000L) {
-                    val sign = if (deltaMs > 0) "+" else "-"
-                    Text(
-                        text = "(${sign}${abs(deltaMs) / 1000L}s)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AccentCyan
-                    )
-                }
-            }
+            Text(
+                text = buildHighlightedText(subtitle, highlightQuery, TextSecondary),
+                fontSize = 10.sp,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         if (isSelected) {
             Icon(
                 imageVector = Icons.Rounded.CheckCircle,
                 contentDescription = null,
-                tint = accent
+                tint = accent,
+                modifier = Modifier.size(16.dp)
             )
         }
     }
-}
-
-fun formatOffsetMs(offsetMs: Long): String {
-    val sign = if (offsetMs > 0L) "+" else if (offsetMs < 0L) "-" else ""
-    val absMs = abs(offsetMs)
-    val sec = absMs / 1000L
-    val rem = absMs % 1000L
-    return "${sign}${sec}.${String.format("%03d", rem)}s"
 }

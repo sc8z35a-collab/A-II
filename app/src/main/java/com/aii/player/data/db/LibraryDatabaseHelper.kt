@@ -34,11 +34,19 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
             """.trimIndent()
         )
         createSearchHistoryTable(db)
+        createFavoritesTable(db)
+        createPlayHistoryTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createSearchHistoryTable(db)
+        }
+        if (oldVersion < 3) {
+            createFavoritesTable(db)
+        }
+        if (oldVersion < 4) {
+            createPlayHistoryTable(db)
         }
     }
 
@@ -48,6 +56,28 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
             CREATE TABLE IF NOT EXISTS search_history (
                 query TEXT PRIMARY KEY NOT NULL,
                 searched_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createFavoritesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS favorites (
+                item_key TEXT PRIMARY KEY NOT NULL,
+                favorited_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createPlayHistoryTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS play_history (
+                item_key TEXT PRIMARY KEY NOT NULL,
+                last_played_at INTEGER NOT NULL
             )
             """.trimIndent()
         )
@@ -223,9 +253,81 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         writableDatabase.delete("search_history", "query = ?", arrayOf(query))
     }
 
+    // --- Favorites ---
+
+    fun getFavoriteKeys(): Set<String> {
+        val result = LinkedHashSet<String>()
+        readableDatabase.query(
+            "favorites",
+            arrayOf("item_key"),
+            null,
+            null,
+            null,
+            null,
+            "favorited_at DESC"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(cursor.getString(0))
+            }
+        }
+        return result
+    }
+
+    fun setFavorite(itemKey: String, favorite: Boolean) {
+        val db = writableDatabase
+        if (favorite) {
+            val values = ContentValues().apply {
+                put("item_key", itemKey)
+                put("favorited_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict("favorites", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        } else {
+            db.delete("favorites", "item_key = ?", arrayOf(itemKey))
+        }
+    }
+
+    // --- Play history (for 2+ day unheard smart shuffle) ---
+
+    fun getPlayHistory(): Map<String, Long> {
+        val result = HashMap<String, Long>()
+        readableDatabase.query(
+            "play_history",
+            arrayOf("item_key", "last_played_at"),
+            null,
+            null,
+            null,
+            null,
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result[cursor.getString(0)] = cursor.getLong(1)
+            }
+        }
+        return result
+    }
+
+    fun recordPlayed(itemKeys: Collection<String>, playedAtMs: Long = System.currentTimeMillis()) {
+        if (itemKeys.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (key in itemKeys) {
+                if (key.isBlank()) continue
+                val values = ContentValues().apply {
+                    put("item_key", key)
+                    put("last_played_at", playedAtMs)
+                }
+                db.insertWithOnConflict("play_history", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     companion object {
         private const val DATABASE_NAME = "aii_player_library.db"
-        private const val DATABASE_VERSION = 2
+        private const val DATABASE_VERSION = 4
         const val MAX_SEARCH_HISTORY = 10
     }
 }

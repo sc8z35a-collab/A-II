@@ -16,6 +16,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -42,8 +43,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aii.player.data.model.formatCompactDuration
-import com.aii.player.ui.theme.AccentCyan
-import com.aii.player.ui.theme.AccentRose
+import com.aii.player.ui.theme.SongBlue
+import com.aii.player.ui.theme.SurfaceHairline
+import com.aii.player.ui.theme.VideoRed
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -534,8 +536,8 @@ object FastThumbnailEngine {
     }
 }
 
-private val PlaceholderBgAudio = Color(0xFF0E1A2D)
-private val PlaceholderBgVideo = Color(0xFF10223A)
+private val PlaceholderBgAudio = Color(0xFF000000)
+private val PlaceholderBgVideo = Color(0xFF000000)
 
 @Composable
 fun MediaThumbnail(
@@ -602,7 +604,8 @@ fun MediaThumbnail(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(if (isVideo) PlaceholderBgVideo else PlaceholderBgAudio),
+            .background(if (isVideo) PlaceholderBgVideo else PlaceholderBgAudio)
+            .border(0.5.dp, SurfaceHairline, shape),
         contentAlignment = Alignment.Center
     ) {
         val img = imageBitmap
@@ -619,7 +622,7 @@ fun MediaThumbnail(
             Icon(
                 imageVector = if (isVideo) Icons.Rounded.PlayCircle else Icons.Rounded.MusicNote,
                 contentDescription = null,
-                tint = if (isVideo) AccentRose else AccentCyan,
+                tint = if (isVideo) VideoRed else SongBlue,
                 modifier = Modifier.size(size * 0.44f)
             )
         }

@@ -16,17 +16,16 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -54,6 +53,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
@@ -62,8 +63,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -117,13 +116,12 @@ import com.aii.player.data.model.PlaybackMode
 import com.aii.player.playback.PlaybackAnchor
 import com.aii.player.ui.components.MediaThumbnail
 import com.aii.player.ui.components.formatDurationMs
-import com.aii.player.ui.components.formatOffsetMs
 import com.aii.player.ui.theme.AccentCyan
-import com.aii.player.ui.theme.AccentRose
 import com.aii.player.ui.theme.BgDark
-import com.aii.player.ui.theme.SurfaceDark
-import com.aii.player.ui.theme.SurfaceVariantDark
+import com.aii.player.ui.theme.SongBlue
+import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextSecondary
+import com.aii.player.ui.theme.VideoRed
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToLong
@@ -138,16 +136,19 @@ private enum class DragAxis {
     VERTICAL
 }
 
+private const val MAX_VIDEO_ZOOM = 10f
+
 /**
- * Unified Portrait & Fullscreen Landscape Player:
- * - Portrait video fills 100% edge-to-edge width (0dp horizontal padding) preserving native aspect ratio
- * - Landscape video & audio use true fullscreen overlay layout with zero clipping or squishing
- * - Video pinch-to-zoom (1.0x - 3.5x), pan when zoomed, and double-tap zoom toggle
+ * Unified Portrait, Fullscreen Landscape & Picture-in-Picture Player on pure OLED #000000:
+ * - Portrait & landscape video fills 100% edge-to-edge preserving full native resolution aspect ratio
+ * - Video pinch-to-zoom up to 10.0x with pan & double-tap toggle (no zoom badge displayed)
  * - 120FPS 3-slot continuous horizontal swipe carousel (left = next song/video, right = previous)
- * - Continuous vertical swipe (down OR up) driving parent sheet collapse while playback continues
- * - Auto-hides ALL UI overlays + system bars after 3.5s of inactivity during playback
- * - Ultra-slim 2.5dp Canvas progress bar with zero-IPC 120FPS frame interpolation
- * - Transport buttons strictly limited to Play/Pause and Continuous Play (Repeat)
+ * - Short-distance upward/downward vertical swipe collapse while playback continues
+ * - Auto-hides ALL UI overlays + system bars after 3.5s during playback, and reappears immediately
+ *   when screen turns back on / app resumes (foregroundNonceFlow)
+ * - Hides all overlay chrome automatically while inside Android Picture-in-Picture mode
+ * - Ultra-slim 2.5dp Canvas progress bar with zero-IPC 120FPS interpolation
+ * - Bottom transport buttons strictly limited to Play/Pause and Continuous Play (Repeat)
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -159,8 +160,14 @@ fun NowPlayingScreen(
     player: Player?,
     isPlaying: Boolean,
     isFullyExpanded: Boolean,
+    isInPipMode: Boolean,
+    isFavorite: Boolean,
+    showArtistName: Boolean,
+    showVideoThumbnails: Boolean,
     playbackAnchorFlow: StateFlow<PlaybackAnchor>,
     videoAspectRatioFlow: StateFlow<Float>,
+    videoSurfaceRebindNonceFlow: StateFlow<Int>,
+    foregroundNonceFlow: StateFlow<Int>,
     repeatMode: Int,
     onCollapse: () -> Unit,
     onSheetDragStart: () -> Unit,
@@ -172,22 +179,23 @@ fun NowPlayingScreen(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onToggleFavorite: () -> Unit,
     onOpenPairDialog: () -> Unit,
-    onAdjustOffset: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val videoAspectRatio by videoAspectRatioFlow.collectAsStateWithLifecycle()
+    val videoSurfaceRebindNonce by videoSurfaceRebindNonceFlow.collectAsStateWithLifecycle()
+    val foregroundNonce by foregroundNonceFlow.collectAsStateWithLifecycle()
     val showVideo = mode == PlaybackMode.VIDEO && track.hasVideo && player != null
 
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionNonce by remember { mutableIntStateOf(0) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var showOffsetControls by remember { mutableStateOf(false) }
 
-    // Video pinch-to-zoom and pan state (reset when switching track or exiting video mode)
+    // Video pinch-to-zoom (up to 10x) and pan state
     var zoomScale by remember(track.trackId, showVideo) { mutableFloatStateOf(1f) }
     var panOffsetX by remember(track.trackId, showVideo) { mutableFloatStateOf(0f) }
     var panOffsetY by remember(track.trackId, showVideo) { mutableFloatStateOf(0f) }
@@ -210,9 +218,29 @@ fun NowPlayingScreen(
         if (!controlsVisible) controlsVisible = true
     }
 
-    // Auto-hide ALL UI & system bars after 3.5s of inactivity while playing (portrait, landscape, fullscreen)
-    LaunchedEffect(controlsVisible, isPlaying, isFullyExpanded, interactionNonce, isScrubbing, showOffsetControls) {
-        if (isFullyExpanded && controlsVisible && isPlaying && !isScrubbing && !showOffsetControls) {
+    // Re-reveal UI whenever user wakes screen off -> on or returns to app
+    LaunchedEffect(foregroundNonce) {
+        if (foregroundNonce > 0 && !isInPipMode) {
+            controlsVisible = true
+            interactionNonce++
+        }
+    }
+
+    // Reset zoom & reveal controls cleanly on exiting PiP
+    LaunchedEffect(isInPipMode) {
+        if (isInPipMode) {
+            zoomScale = 1f
+            panOffsetX = 0f
+            panOffsetY = 0f
+        } else {
+            controlsVisible = true
+            interactionNonce++
+        }
+    }
+
+    // Auto-hide ALL UI & system bars after 3.5s of inactivity while playing
+    LaunchedEffect(controlsVisible, isPlaying, isFullyExpanded, isInPipMode, interactionNonce, isScrubbing) {
+        if (isFullyExpanded && !isInPipMode && controlsVisible && isPlaying && !isScrubbing) {
             delay(3_500L)
             controlsVisible = false
         }
@@ -225,14 +253,17 @@ fun NowPlayingScreen(
         }
     }
 
-    // Immersive system bars synchronized with controlsVisible only when fully expanded
+    val effectiveControlsVisible = controlsVisible && !isInPipMode
+
+    // Immersive system bars synchronized with controlsVisible only when fully expanded & outside PiP
     val activity = remember(context) { context.findActivity() }
-    LaunchedEffect(controlsVisible, isFullyExpanded, activity) {
+    LaunchedEffect(effectiveControlsVisible, isFullyExpanded, isInPipMode, activity) {
+        if (isInPipMode) return@LaunchedEffect
         val window = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (isFullyExpanded && !controlsVisible) {
+        if (isFullyExpanded && !effectiveControlsVisible) {
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
@@ -251,6 +282,7 @@ fun NowPlayingScreen(
     val latestPrevTrack by rememberUpdatedState(previousTrack)
     val latestNextTrack by rememberUpdatedState(nextTrack)
     val latestShowVideo by rememberUpdatedState(showVideo)
+    val latestInPip by rememberUpdatedState(isInPipMode)
     val latestVStart by rememberUpdatedState(onSheetDragStart)
     val latestVDelta by rememberUpdatedState(onSheetDragDelta)
     val latestVEnd by rememberUpdatedState(onSheetDragEnd)
@@ -267,8 +299,14 @@ fun NowPlayingScreen(
         label = "playBtnCorner"
     )
 
+    val isVideoTitle = mode == PlaybackMode.VIDEO || track.audioItem == null
+    val titleColor by animateColorAsState(
+        targetValue = if (isVideoTitle) VideoRed else SongBlue,
+        animationSpec = tween(durationMillis = 180),
+        label = "playerTitleColor"
+    )
     val accentColor by animateColorAsState(
-        targetValue = if (mode == PlaybackMode.VIDEO) AccentRose else AccentCyan,
+        targetValue = if (mode == PlaybackMode.VIDEO) VideoRed else AccentCyan,
         animationSpec = tween(durationMillis = 200),
         label = "playerAccent"
     )
@@ -282,28 +320,31 @@ fun NowPlayingScreen(
             .pointerInput(track.trackId, showVideo) {
                 detectTapGestures(
                     onTap = {
-                        controlsVisible = !controlsVisible
-                        interactionNonce++
+                        if (!latestInPip) {
+                            controlsVisible = !controlsVisible
+                            interactionNonce++
+                        }
                     },
                     onDoubleTap = {
-                        if (latestShowVideo) {
+                        if (latestShowVideo && !latestInPip) {
                             interactionNonce++
                             if (zoomScale > 1.05f) {
                                 zoomScale = 1f
                                 panOffsetX = 0f
                                 panOffsetY = 0f
                             } else {
-                                zoomScale = 1.75f
+                                zoomScale = 2.0f
                             }
                         }
                     }
                 )
             }
-            // Unified multi-touch pinch-zoom + zoomed pan + silky 1:1 2-axis swipe gestures
+            // Unified multi-touch pinch-zoom (up to 10x) + zoomed pan + silky 1:1 2-axis swipe gestures
             .pointerInput(track.trackId, showVideo) {
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    if (latestInPip) return@awaitEachGesture
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
 
@@ -327,7 +368,7 @@ fun NowPlayingScreen(
                             axis = DragAxis.NONE
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
-                            val newZoom = (zoomScale * zoomChange).coerceIn(1f, 3.5f)
+                            val newZoom = (zoomScale * zoomChange).coerceIn(1f, MAX_VIDEO_ZOOM)
                             zoomScale = newZoom
                             if (newZoom <= 1.01f) {
                                 panOffsetX = 0f
@@ -472,18 +513,18 @@ fun NowPlayingScreen(
         val showPrevPreview by remember { derivedStateOf { horizontalDragX > 1f } }
         val showNextPreview by remember { derivedStateOf { horizontalDragX < -1f } }
 
-        // 1. Fullscreen / Edge-to-Edge 3-Slot Carousel Media Stage (zero layout jump on UI fade)
+        // 1. Fullscreen / Edge-to-Edge 3-Slot Carousel Media Stage
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds(),
             contentAlignment = Alignment.Center
         ) {
-            // Previous track/video sliding smoothly in from the left when swiping right
-            if (showPrevPreview && previousTrack != null) {
+            if (showPrevPreview && previousTrack != null && !isInPipMode) {
                 AdjacentTrackPreviewStage(
                     track = previousTrack,
                     preferVideoThumb = showVideo || previousTrack.audioItem == null,
+                    showVideoThumbnails = showVideoThumbnails,
                     artSize = artSize,
                     modifier = Modifier
                         .fillMaxSize()
@@ -493,19 +534,17 @@ fun NowPlayingScreen(
                 )
             }
 
-            // Active track/video stage
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        translationX = horizontalDragX
+                        translationX = if (isInPipMode) 0f else horizontalDragX
                     },
                 contentAlignment = Alignment.Center
             ) {
                 val activePlayer = player
                 if (mode == PlaybackMode.VIDEO && track.hasVideo && activePlayer != null) {
                     val ratio = videoAspectRatio.coerceIn(0.35f, 3.0f)
-                    // Both portrait & landscape expand to 100% screen edges preserving exact native aspect ratio
                     val videoSizingModifier = if (ratio >= screenRatio) {
                         Modifier
                             .fillMaxWidth()
@@ -523,24 +562,29 @@ fun NowPlayingScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         TextureVideoHost(
-                            player = player,
+                            player = activePlayer,
+                            rebindNonce = videoSurfaceRebindNonce,
                             modifier = videoSizingModifier.graphicsLayer {
-                                scaleX = effectiveZoom
-                                scaleY = effectiveZoom
-                                translationX = panOffsetX
-                                translationY = panOffsetY
+                                val z = if (isInPipMode) 1f else effectiveZoom
+                                scaleX = z
+                                scaleY = z
+                                translationX = if (isInPipMode) 0f else panOffsetX
+                                translationY = if (isInPipMode) 0f else panOffsetY
                             }
                         )
                     }
                 } else {
+                    val isVideoOnly = track.audioItem == null
+                    val thumbUri = if (isVideoOnly && !showVideoThumbnails) null else track.uriForMode(PlaybackMode.AUDIO)
+                    val fallbackUri = if (!isVideoOnly && showVideoThumbnails) track.videoItem?.uriString else null
                     MediaThumbnail(
-                        uriString = track.uriForMode(PlaybackMode.AUDIO),
+                        uriString = thumbUri,
                         albumId = track.audioItem?.albumId,
-                        isVideo = track.audioItem == null,
+                        isVideo = isVideoOnly,
                         size = artSize,
                         cornerRadius = 22.dp,
                         highResolution = true,
-                        fallbackUriString = if (track.audioItem != null) track.videoItem?.uriString else null,
+                        fallbackUriString = fallbackUri,
                         modifier = Modifier.graphicsLayer {
                             scaleX = artworkScale
                             scaleY = artworkScale
@@ -549,11 +593,11 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Next track/video sliding smoothly in from the right when swiping left
-            if (showNextPreview && nextTrack != null) {
+            if (showNextPreview && nextTrack != null && !isInPipMode) {
                 AdjacentTrackPreviewStage(
                     track = nextTrack,
                     preferVideoThumb = showVideo || nextTrack.audioItem == null,
+                    showVideoThumbnails = showVideoThumbnails,
                     artSize = artSize,
                     modifier = Modifier
                         .fillMaxSize()
@@ -564,9 +608,9 @@ fun NowPlayingScreen(
             }
         }
 
-        // 2. Top Overlay Controls (silky fade + subtle slide, auto-hides cleanly in portrait & landscape)
+        // 2. Top Overlay Controls
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = effectiveControlsVisible,
             enter = fadeIn(tween(200)) + slideInVertically(
                 initialOffsetY = { -it / 6 },
                 animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
@@ -582,11 +626,11 @@ fun NowPlayingScreen(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                            colors = listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
                         )
                     )
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = if (isLandscape) 6.dp else 10.dp)
+                    .padding(horizontal = 8.dp, vertical = if (isLandscape) 6.dp else 10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -615,49 +659,40 @@ fun NowPlayingScreen(
                             }
                         )
                     } else {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = SurfaceVariantDark.copy(alpha = 0.88f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable {
-                                    registerInteraction()
-                                    onOpenPairDialog()
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Rounded.SwapHoriz,
-                                    contentDescription = null,
-                                    tint = AccentCyan,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("リンク", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                            }
-                        }
+                        Spacer(modifier = Modifier.width(1.dp))
                     }
 
-                    IconButton(onClick = {
-                        registerInteraction()
-                        onOpenPairDialog()
-                    }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = "設定",
-                            tint = if (track.isPaired) AccentCyan else TextSecondary
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = {
+                            registerInteraction()
+                            onToggleFavorite()
+                        }) {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "お気に入り",
+                                tint = if (isFavorite) VideoRed else TextSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(onClick = {
+                            registerInteraction()
+                            onOpenPairDialog()
+                        }) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapHoriz,
+                                contentDescription = null,
+                                tint = if (track.isPaired) AccentCyan else TextSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 3. Bottom Overlay Controls (silky fade + subtle slide, ONLY Play/Pause & Continuous Play buttons)
+        // 3. Bottom Overlay Controls (ONLY Play/Pause & Continuous Play buttons)
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = effectiveControlsVisible,
             enter = fadeIn(tween(200)) + slideInVertically(
                 initialOffsetY = { it / 6 },
                 animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f)
@@ -675,7 +710,7 @@ fun NowPlayingScreen(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.Black.copy(alpha = if (isLandscape) 0.78f else 0.86f)
+                                Color.Black.copy(alpha = if (isLandscape) 0.82f else 0.90f)
                             )
                         )
                     )
@@ -685,106 +720,23 @@ fun NowPlayingScreen(
                         vertical = if (isLandscape) 8.dp else 14.dp
                     )
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = track.title,
+                        style = if (isLandscape) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (showArtistName && track.subtitle.isNotBlank()) {
                         Text(
-                            text = track.title,
-                            style = if (isLandscape) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            text = track.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (track.subtitle.isNotBlank()) {
-                            Text(
-                                text = track.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (showVideo && zoomScale > 1.05f) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = SurfaceVariantDark.copy(alpha = 0.88f),
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    registerInteraction()
-                                    zoomScale = 1f
-                                    panOffsetX = 0f
-                                    panOffsetY = 0f
-                                }
-                        ) {
-                            Text(
-                                text = String.format("%.1fx", zoomScale),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AccentCyan,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                    if (track.isPaired) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = SurfaceVariantDark.copy(alpha = 0.88f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    registerInteraction()
-                                    showOffsetControls = !showOffsetControls
-                                }
-                        ) {
-                            Text(
-                                text = formatOffsetMs(track.videoOffsetMs),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AccentCyan,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = track.isPaired && showOffsetControls,
-                    enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)) + fadeIn(),
-                    exit = shrinkVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)) + fadeOut()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SurfaceDark.copy(alpha = 0.92f))
-                            .padding(6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = { registerInteraction(); onAdjustOffset(track.videoOffsetMs - 500L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("-0.5s", style = MaterialTheme.typography.labelSmall) }
-                        FilledTonalButton(
-                            onClick = { registerInteraction(); onAdjustOffset(track.videoOffsetMs - 100L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("-0.1s", style = MaterialTheme.typography.labelSmall) }
-                        FilledTonalButton(
-                            onClick = { registerInteraction(); onAdjustOffset(0L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("0", style = MaterialTheme.typography.labelSmall) }
-                        FilledTonalButton(
-                            onClick = { registerInteraction(); onAdjustOffset(track.videoOffsetMs + 100L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("+0.1s", style = MaterialTheme.typography.labelSmall) }
-                        FilledTonalButton(
-                            onClick = { registerInteraction(); onAdjustOffset(track.videoOffsetMs + 500L) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("+0.5s", style = MaterialTheme.typography.labelSmall) }
                     }
                 }
 
@@ -794,7 +746,7 @@ fun NowPlayingScreen(
                 UltraSlimProgressBar(
                     playbackAnchorFlow = playbackAnchorFlow,
                     accentColor = accentColor,
-                    isVisible = controlsVisible,
+                    isVisible = effectiveControlsVisible,
                     onScrubStateChanged = { scrubbing ->
                         isScrubbing = scrubbing
                         registerInteraction()
@@ -890,15 +842,17 @@ fun NowPlayingScreen(
 private fun AdjacentTrackPreviewStage(
     track: LibraryTrack,
     preferVideoThumb: Boolean,
+    showVideoThumbnails: Boolean,
     artSize: Dp,
     modifier: Modifier = Modifier
 ) {
     val useVideoThumb = (preferVideoThumb && track.hasVideo) || track.audioItem == null
-    val uri = if (useVideoThumb) {
-        track.uriForMode(PlaybackMode.VIDEO)
-    } else {
-        track.uriForMode(PlaybackMode.AUDIO)
+    val uri = when {
+        useVideoThumb && !showVideoThumbnails -> null
+        useVideoThumb -> track.uriForMode(PlaybackMode.VIDEO)
+        else -> track.uriForMode(PlaybackMode.AUDIO)
     }
+    val fallbackUri = if (!useVideoThumb && showVideoThumbnails) track.videoItem?.uriString else null
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center
@@ -910,15 +864,11 @@ private fun AdjacentTrackPreviewStage(
             size = artSize,
             cornerRadius = 22.dp,
             highResolution = true,
-            fallbackUriString = if (!useVideoThumb) track.videoItem?.uriString else null
+            fallbackUriString = fallbackUri
         )
     }
 }
 
-/**
- * Ultra-slim (1/3 of Material Slider height) Canvas progress bar with silky 120FPS
- * frame-synced local clock interpolation (0 Binder IPCs between 1Hz anchors, 0 frames drawn when UI auto-hides).
- */
 @Composable
 private fun UltraSlimProgressBar(
     playbackAnchorFlow: StateFlow<PlaybackAnchor>,
@@ -953,16 +903,16 @@ private fun UltraSlimProgressBar(
         while (true) {
             withFrameMillis {
                 val elapsed = (SystemClock.elapsedRealtime() - anchor.anchorElapsedMs).coerceAtLeast(0L)
-                val pos = (anchor.positionMs + elapsed).coerceIn(0L, dur)
-                livePositionMs = pos
-                liveFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                val interpolated = (anchor.positionMs + elapsed).coerceIn(0L, dur)
+                livePositionMs = interpolated
+                liveFraction = (interpolated.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
             }
         }
     }
 
     val activeFraction = if (isDragging) dragFraction else liveFraction
-    val displayedMs = if (isDragging && anchor.durationMs > 0L) {
-        (dragFraction * anchor.durationMs).roundToLong()
+    val displayedMs = if (isDragging) {
+        (dragFraction * anchor.durationMs).roundToLong().coerceIn(0L, anchor.durationMs)
     } else {
         livePositionMs
     }
@@ -973,7 +923,7 @@ private fun UltraSlimProgressBar(
         label = "barThickness"
     )
     val thumbRadius by animateDpAsState(
-        targetValue = if (isDragging) 6.dp else 3.dp,
+        targetValue = if (isDragging) 6.dp else 3.5.dp,
         animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
         label = "thumbRadius"
     )
@@ -982,36 +932,36 @@ private fun UltraSlimProgressBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(20.dp)
+                .height(22.dp)
                 .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(anchor.durationMs) {
                     detectTapGestures { offset ->
                         if (anchor.durationMs > 0L) {
                             val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
                             liveFraction = frac
-                            val target = (frac * anchor.durationMs).roundToLong()
-                            livePositionMs = target
-                            onSeekTo(target)
+                            val targetMs = (frac * anchor.durationMs).roundToLong()
+                            livePositionMs = targetMs
+                            onSeekTo(targetMs)
                         }
                     }
                 }
                 .pointerInput(anchor.durationMs) {
                     detectHorizontalDragGestures(
-                        onDragStart = { offset ->
+                        onDragStart = { startOffset ->
                             if (anchor.durationMs > 0L) {
                                 isDragging = true
-                                dragFraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                                dragFraction = (startOffset.x / barWidthPx).coerceIn(0f, 1f)
                                 onScrubStateChanged(true)
                             }
                         },
                         onDragEnd = {
                             if (isDragging) {
-                                val target = (dragFraction * anchor.durationMs).roundToLong()
+                                val targetMs = (dragFraction * anchor.durationMs).roundToLong()
                                 liveFraction = dragFraction
-                                livePositionMs = target
+                                livePositionMs = targetMs
                                 isDragging = false
                                 onScrubStateChanged(false)
-                                onSeekTo(target)
+                                onSeekTo(targetMs)
                             }
                         },
                         onDragCancel = {
@@ -1021,7 +971,7 @@ private fun UltraSlimProgressBar(
                             }
                         },
                         onHorizontalDrag = { change, _ ->
-                            if (isDragging) {
+                            if (anchor.durationMs > 0L) {
                                 change.consume()
                                 dragFraction = (change.position.x / barWidthPx).coerceIn(0f, 1f)
                             }
@@ -1087,14 +1037,14 @@ private fun SlidingModeToggle(
     isPaired: Boolean,
     onSelectMode: (PlaybackMode) -> Unit
 ) {
-    val segmentWidth = 82.dp
+    val segmentWidth = 78.dp
     val indicatorOffset by animateDpAsState(
         targetValue = if (currentMode == PlaybackMode.AUDIO) 0.dp else segmentWidth,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
         label = "toggleIndicatorOffset"
     )
     val indicatorColor by animateColorAsState(
-        targetValue = if (currentMode == PlaybackMode.AUDIO) AccentCyan else AccentRose,
+        targetValue = if (currentMode == PlaybackMode.AUDIO) AccentCyan else VideoRed,
         animationSpec = tween(durationMillis = 180),
         label = "toggleIndicatorColor"
     )
@@ -1102,9 +1052,10 @@ private fun SlidingModeToggle(
     Box(
         modifier = Modifier
             .width(segmentWidth * 2 + 6.dp)
-            .height(36.dp)
+            .height(34.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(SurfaceVariantDark.copy(alpha = 0.88f))
+            .background(BgDark.copy(alpha = 0.85f))
+            .border(0.75.dp, SurfaceHairline, RoundedCornerShape(22.dp))
             .padding(3.dp)
     ) {
         Box(
@@ -1129,7 +1080,7 @@ private fun SlidingModeToggle(
                     Icon(
                         imageVector = Icons.Rounded.MusicNote,
                         contentDescription = null,
-                        tint = if (currentMode == PlaybackMode.AUDIO) Color.White else TextSecondary,
+                        tint = if (currentMode == PlaybackMode.AUDIO) Color.White else SongBlue,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -1137,7 +1088,7 @@ private fun SlidingModeToggle(
                         text = if (isPaired) "曲" else "音声",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (currentMode == PlaybackMode.AUDIO) FontWeight.Bold else FontWeight.Medium,
-                        color = if (currentMode == PlaybackMode.AUDIO) Color.White else TextSecondary
+                        color = if (currentMode == PlaybackMode.AUDIO) Color.White else SongBlue
                     )
                 }
             }
@@ -1153,7 +1104,7 @@ private fun SlidingModeToggle(
                     Icon(
                         imageVector = Icons.Rounded.Movie,
                         contentDescription = null,
-                        tint = if (currentMode == PlaybackMode.VIDEO) Color.White else TextSecondary,
+                        tint = if (currentMode == PlaybackMode.VIDEO) Color.White else VideoRed,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -1161,7 +1112,7 @@ private fun SlidingModeToggle(
                         text = "動画",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (currentMode == PlaybackMode.VIDEO) FontWeight.Bold else FontWeight.Medium,
-                        color = if (currentMode == PlaybackMode.VIDEO) Color.White else TextSecondary
+                        color = if (currentMode == PlaybackMode.VIDEO) Color.White else VideoRed
                     )
                 }
             }
@@ -1171,12 +1122,14 @@ private fun SlidingModeToggle(
 
 /**
  * Lightweight direct TextureView host:
- * - Fully supports GPU pinch-zoom, pan, clipping, and smooth animations without SurfaceView black-box glitches
+ * - Fully supports GPU pinch-zoom (up to 10x), pan, clipping, and smooth animations
+ * - Rebinds surface when paired Audio -> Video player swap completes so video never stays blank
  * - Detaches cleanly without touching AudioTrack or causing audio dropouts
  */
 @Composable
 private fun TextureVideoHost(
     player: Player,
+    rebindNonce: Int,
     modifier: Modifier = Modifier
 ) {
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
@@ -1198,6 +1151,14 @@ private fun TextureVideoHost(
             player.setVideoTextureView(view)
         }
     )
+
+    LaunchedEffect(player, rebindNonce) {
+        if (rebindNonce > 0) {
+            val tv = textureViewRef ?: return@LaunchedEffect
+            player.clearVideoTextureView(tv)
+            player.setVideoTextureView(tv)
+        }
+    }
 
     DisposableEffect(player) {
         onDispose {

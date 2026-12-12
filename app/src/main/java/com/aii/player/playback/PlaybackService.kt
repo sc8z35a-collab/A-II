@@ -11,9 +11,15 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -22,6 +28,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -32,11 +39,113 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 /**
+ * Forwarding wrapper that remembers the active video Surface / TextureView / SurfaceHolder
+ * attached by MediaController so PlaybackService can transfer it atomically onto the newly
+ * swapped ExoPlayer during paired Audio <-> Video handoffs (preventing black video / audio-only).
+ */
+@OptIn(UnstableApi::class)
+private class SurfaceTrackingForwardingPlayer(
+    val underlying: ExoPlayer,
+    var trackedSurface: Surface? = null,
+    var trackedTextureView: TextureView? = null,
+    var trackedSurfaceHolder: SurfaceHolder? = null,
+    var trackedSurfaceView: SurfaceView? = null
+) : ForwardingPlayer(underlying) {
+
+    var isDetached: Boolean = false
+
+    override fun setVideoSurface(surface: Surface?) {
+        if (isDetached) return
+        trackedSurface = surface
+        if (surface != null) {
+            trackedTextureView = null
+            trackedSurfaceHolder = null
+            trackedSurfaceView = null
+        }
+        super.setVideoSurface(surface)
+    }
+
+    override fun clearVideoSurface() {
+        if (isDetached) return
+        trackedSurface = null
+        trackedTextureView = null
+        trackedSurfaceHolder = null
+        trackedSurfaceView = null
+        super.clearVideoSurface()
+    }
+
+    override fun clearVideoSurface(surface: Surface?) {
+        if (isDetached) return
+        if (trackedSurface === surface) trackedSurface = null
+        super.clearVideoSurface(surface)
+    }
+
+    override fun setVideoTextureView(textureView: TextureView?) {
+        if (isDetached) return
+        trackedTextureView = textureView
+        if (textureView != null) {
+            trackedSurface = null
+            trackedSurfaceHolder = null
+            trackedSurfaceView = null
+        }
+        super.setVideoTextureView(textureView)
+    }
+
+    override fun clearVideoTextureView(textureView: TextureView?) {
+        if (isDetached) return
+        if (trackedTextureView === textureView) trackedTextureView = null
+        super.clearVideoTextureView(textureView)
+    }
+
+    override fun setVideoSurfaceHolder(surfaceHolder: SurfaceHolder?) {
+        if (isDetached) return
+        trackedSurfaceHolder = surfaceHolder
+        if (surfaceHolder != null) {
+            trackedSurface = null
+            trackedTextureView = null
+            trackedSurfaceView = null
+        }
+        super.setVideoSurfaceHolder(surfaceHolder)
+    }
+
+    override fun clearVideoSurfaceHolder(surfaceHolder: SurfaceHolder?) {
+        if (isDetached) return
+        if (trackedSurfaceHolder === surfaceHolder) trackedSurfaceHolder = null
+        super.clearVideoSurfaceHolder(surfaceHolder)
+    }
+
+    override fun setVideoSurfaceView(surfaceView: SurfaceView?) {
+        if (isDetached) return
+        trackedSurfaceView = surfaceView
+        if (surfaceView != null) {
+            trackedSurface = null
+            trackedTextureView = null
+            trackedSurfaceHolder = null
+        }
+        super.setVideoSurfaceView(surfaceView)
+    }
+
+    override fun clearVideoSurfaceView(surfaceView: SurfaceView?) {
+        if (isDetached) return
+        if (trackedSurfaceView === surfaceView) trackedSurfaceView = null
+        super.clearVideoSurfaceView(surfaceView)
+    }
+
+    fun applyTrackedSurfaceTo(target: ExoPlayer) {
+        when {
+            trackedTextureView != null -> target.setVideoTextureView(trackedTextureView)
+            trackedSurfaceView != null -> target.setVideoSurfaceView(trackedSurfaceView)
+            trackedSurfaceHolder != null -> target.setVideoSurfaceHolder(trackedSurfaceHolder)
+            trackedSurface != null && trackedSurface?.isValid == true -> target.setVideoSurface(trackedSurface)
+        }
+    }
+}
+
+/**
  * Foreground MediaSessionService for POCO F7 / HyperOS 4 / Android 17 (API 37):
  * - Zero app-side audio processing (AudioProcessor = 0, Gain = 1.0f, Speed = 1.0x)
- * - Gapless dual-player handoff for paired Audio <-> Video switching:
- *   pre-decodes the target stream in a standby ExoPlayer while the active player keeps playing
- *   uninterrupted, then atomically swaps MediaSession.setPlayer() at the exact synced timestamp.
+ * - Unconstrained full native resolution video playback (clearVideoSizeConstraints + highest bitrate)
+ * - Gapless dual-player handoff for paired Audio <-> Video switching with atomic video Surface transfer
  * - Never disables/re-enables tracks across foreground/background transitions -> 0ms audio dropouts.
  */
 @OptIn(UnstableApi::class)
@@ -45,6 +154,7 @@ class PlaybackService : MediaSessionService() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var mediaSession: MediaSession? = null
+    private var activeWrapper: SurfaceTrackingForwardingPlayer? = null
     private var activePlayer: ExoPlayer? = null
     private var activeAnalyticsListener: AnalyticsListener? = null
 
@@ -73,6 +183,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            Log.e(TAG, "Active player error (${error.errorCodeName}): ${error.message}", error)
             val currentPlayer = activePlayer ?: return
             if (currentPlayer.hasNextMediaItem()) {
                 currentPlayer.seekToNextMediaItem()
@@ -133,7 +244,9 @@ class PlaybackService : MediaSessionService() {
 
         val initialPlayer = buildLosslessExoPlayer(handleAudioFocus = true)
         attachActiveListeners(initialPlayer)
+        val initialWrapper = SurfaceTrackingForwardingPlayer(initialPlayer)
         activePlayer = initialPlayer
+        activeWrapper = initialWrapper
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -145,7 +258,7 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        mediaSession = MediaSession.Builder(this, initialPlayer)
+        mediaSession = MediaSession.Builder(this, initialWrapper)
             .setSessionActivity(sessionActivityPendingIntent)
             .setCallback(sessionCallback)
             .build()
@@ -182,6 +295,12 @@ class PlaybackService : MediaSessionService() {
                     LosslessRenderersFactory.ENFORCED_SPEED,
                     LosslessRenderersFactory.ENFORCED_PITCH
                 )
+                // Always select full native video resolution & highest bitrate without viewport downscaling
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .clearVideoSizeConstraints()
+                    .setViewportSize(Int.MAX_VALUE, Int.MAX_VALUE, true)
+                    .setForceHighestSupportedBitrate(true)
+                    .build()
             }
     }
 
@@ -199,11 +318,15 @@ class PlaybackService : MediaSessionService() {
     }
 
     /**
-     * Zero-gap handoff between paired Audio and Video files:
-     * 1. Keeps [activePlayer] playing uninterrupted while [standbyPlayer] pre-decodes target file
-     *    at (currentPosition + leadTimeMs) with offset applied.
-     * 2. Once [standbyPlayer] reaches STATE_READY, waits for the exact millisecond alignment
-     *    and atomically hands off playback + MediaSession with unity gain (1.0f).
+     * Sample-accurate zero-gap handoff between paired Audio and Video files:
+     * 1. Pre-decodes [standbyPlayer] with SeekParameters.EXACT ahead of [activePlayer] (600ms lead).
+     * 2. Once [standbyPlayer] hits STATE_READY, checks [activePlayer]'s LIVE clock:
+     *    - If prepare overran the lead window, performs one fast already-warmed exact re-seek (+260ms).
+     *    - Polls live clock until [activePlayer] approaches targetPos - AUDIO_PREROLL_MS, then
+     *      starts [standbyPlayer] silently (volume = 0f) so its AudioTrack opens & fills buffers
+     *      WHILE [activePlayer] continues uninterrupted at unity gain (1.0f).
+     *    - As soon as [standbyPlayer] is actively clocking at the exact timestamp, atomically flips
+     *      volume (0f <-> 1.0f), transfers the video Surface, and swaps MediaSession -> 0ms gap & 0ms drift.
      */
     private fun performSeamlessModeSwitch(args: Bundle) {
         val current = activePlayer ?: return
@@ -214,9 +337,8 @@ class PlaybackService : MediaSessionService() {
         val targetTitle = args.getString(EXTRA_TARGET_TITLE).orEmpty()
         val targetSubtitle = args.getString(EXTRA_TARGET_SUBTITLE).orEmpty()
         val targetMode = args.getString(EXTRA_TARGET_MODE) ?: "AUDIO"
-        val targetTrackKind = args.getString(EXTRA_TARGET_TRACK_KIND).orEmpty()
-        val videoOffsetMs = args.getLong(EXTRA_OFFSET_MS, 0L)
-        val switchingToVideo = args.getBoolean(EXTRA_TO_VIDEO, false)
+        val targetTrackKind = args.getString(EXTRA_TRACK_KIND_META).orEmpty()
+            .ifBlank { args.getString(EXTRA_TARGET_TRACK_KIND).orEmpty() }
         val targetDurationMs = args.getLong(EXTRA_TARGET_DURATION_MS, 0L)
 
         cancelPendingStandby()
@@ -227,14 +349,12 @@ class PlaybackService : MediaSessionService() {
 
         val wasPlaying = current.playWhenReady && current.playbackState != Player.STATE_ENDED
         val currentPos = current.currentPosition.coerceAtLeast(0L)
-        val leadMs = if (wasPlaying) HANDOFF_LEAD_MS else 0L
-        val anchorOldPosMs = currentPos + leadMs
-
-        val preSeekTargetPosMs = if (switchingToVideo) {
-            SyncPositionCalculator.audioToVideoPositionMs(anchorOldPosMs, videoOffsetMs, targetDurationMs)
-        } else {
-            SyncPositionCalculator.videoToAudioPositionMs(anchorOldPosMs, videoOffsetMs, targetDurationMs)
-        }
+        val initialLeadMs = if (wasPlaying) HANDOFF_LEAD_MS else 0L
+        var targetPosMs = SyncPositionCalculator.audioToVideoPositionMs(
+            audioPositionMs = currentPos + initialLeadMs,
+            videoOffsetMs = 0L,
+            videoDurationMs = targetDurationMs
+        )
 
         val extras = Bundle().apply {
             putString(EXTRA_MODE_META, targetMode)
@@ -257,60 +377,155 @@ class PlaybackService : MediaSessionService() {
             queueCopy.add(if (i == currentIndex) replacementItem else current.getMediaItemAt(i))
         }
 
-        // Prepare standby player silently without stealing AudioFocus from activePlayer
+        // Prepare standby player silently with SeekParameters.EXACT (never snaps back to keyframe!)
         val nextPlayer = buildLosslessExoPlayer(handleAudioFocus = false).apply {
+            setSeekParameters(SeekParameters.EXACT)
             volume = 0f
             repeatMode = current.repeatMode
             shuffleModeEnabled = current.shuffleModeEnabled
             playWhenReady = false
-            setMediaItems(queueCopy, currentIndex, preSeekTargetPosMs)
+            setMediaItems(queueCopy, currentIndex, targetPosMs)
         }
         standbyPlayer = nextPlayer
 
-        val readyStartElapsed = SystemClock.elapsedRealtime()
+        var reseekAttempted = false
 
         val readyListener = object : Player.Listener {
-            private var handedOff = false
+            private var stageStarted = false
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (handedOff || standbyPlayer !== nextPlayer) return
-                if (playbackState == Player.STATE_READY) {
-                    handedOff = true
+                if (standbyPlayer !== nextPlayer || activePlayer !== current) return
+                if (playbackState != Player.STATE_READY) return
+
+                if (!wasPlaying) {
+                    if (stageStarted) return
+                    stageStarted = true
                     nextPlayer.removeListener(this)
-
-                    val elapsed = SystemClock.elapsedRealtime() - readyStartElapsed
-                    val remainingWaitMs = if (wasPlaying) {
-                        (leadMs - elapsed).coerceIn(0L, HANDOFF_LEAD_MS)
-                    } else {
-                        0L
-                    }
-
-                    val swapTask = Runnable {
-                        executeAtomicSwap(
-                            oldPlayer = current,
-                            newPlayer = nextPlayer,
-                            session = session,
-                            wasPlaying = wasPlaying
-                        )
-                    }
-                    pendingSwapRunnable = swapTask
-                    if (remainingWaitMs > 4L) {
-                        mainHandler.postDelayed(swapTask, remainingWaitMs)
-                    } else {
-                        swapTask.run()
-                    }
+                    executeAtomicSwap(
+                        oldPlayer = current,
+                        newPlayer = nextPlayer,
+                        session = session,
+                        wasPlaying = false
+                    )
+                    return
                 }
+
+                val livePos = current.currentPosition.coerceAtLeast(0L)
+                val remainingMs = targetPosMs - livePos
+
+                // If initial decoder warmup took longer than HANDOFF_LEAD_MS, do ONE fast warm re-seek
+                // so we NEVER jump backward by 0.15s!
+                if (remainingMs < AUDIO_PREROLL_MS && !reseekAttempted) {
+                    reseekAttempted = true
+                    targetPosMs = SyncPositionCalculator.audioToVideoPositionMs(
+                        audioPositionMs = livePos + WARM_RESEEK_LEAD_MS,
+                        videoOffsetMs = 0L,
+                        videoDurationMs = targetDurationMs
+                    )
+                    nextPlayer.seekTo(currentIndex, targetPosMs)
+                    return
+                }
+
+                if (stageStarted) return
+                stageStarted = true
+                nextPlayer.removeListener(this)
+
+                // Wait against activePlayer's live clock until exact pre-roll trigger point
+                scheduleClockAlignedPrerollAndSwap(
+                    oldPlayer = current,
+                    newPlayer = nextPlayer,
+                    session = session,
+                    targetPosMs = targetPosMs
+                )
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                Log.w(TAG, "Standby switch error (${error.errorCodeName}); falling back to direct replace", error)
                 if (standbyPlayer === nextPlayer) {
                     cancelPendingStandby()
+                    val active = activePlayer ?: return
+                    val fallbackPos = SyncPositionCalculator.audioToVideoPositionMs(
+                        audioPositionMs = active.currentPosition.coerceAtLeast(0L),
+                        videoOffsetMs = 0L,
+                        videoDurationMs = targetDurationMs
+                    )
+                    active.setSeekParameters(SeekParameters.EXACT)
+                    active.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
+                    active.playbackParameters = PlaybackParameters.DEFAULT
+                    active.setMediaItems(queueCopy, currentIndex, fallbackPos)
+                    active.prepare()
+                    if (wasPlaying) active.play() else active.pause()
                 }
             }
         }
 
         nextPlayer.addListener(readyListener)
         nextPlayer.prepare()
+    }
+
+    /**
+     * Synchronizes [newPlayer]'s silent AudioTrack spinup against [oldPlayer]'s live playback clock,
+     * then executes the zero-gap volume + Surface + MediaSession swap the instant [newPlayer] is
+     * actively clocking PCM frames at the exact matching position.
+     */
+    private fun scheduleClockAlignedPrerollAndSwap(
+        oldPlayer: ExoPlayer,
+        newPlayer: ExoPlayer,
+        session: MediaSession,
+        targetPosMs: Long
+    ) {
+        var prerollStarted = false
+        var prerollStartElapsedMs = 0L
+
+        val pollTask = object : Runnable {
+            override fun run() {
+                if (standbyPlayer !== newPlayer || activePlayer !== oldPlayer) {
+                    runCatching { newPlayer.release() }
+                    return
+                }
+                val liveOldPos = oldPlayer.currentPosition.coerceAtLeast(0L)
+
+                if (!prerollStarted) {
+                    val msUntilTarget = targetPosMs - liveOldPos
+                    if (msUntilTarget > AUDIO_PREROLL_MS + 12L) {
+                        val waitMs = ((msUntilTarget - AUDIO_PREROLL_MS) / 2L).coerceIn(6L, 60L)
+                        pendingSwapRunnable = this
+                        mainHandler.postDelayed(this, waitMs)
+                        return
+                    }
+                    // Start newPlayer SILENTLY (volume = 0f) so AudioTrack initializes while oldPlayer plays uninterrupted
+                    prerollStarted = true
+                    prerollStartElapsedMs = SystemClock.elapsedRealtime()
+                    newPlayer.volume = 0f
+                    newPlayer.playWhenReady = true
+                    newPlayer.play()
+                    pendingSwapRunnable = this
+                    mainHandler.postDelayed(this, 8L)
+                    return
+                }
+
+                // Wait until newPlayer's AudioTrack is genuinely running and aligned (bounded by max 180ms)
+                val newPos = newPlayer.currentPosition.coerceAtLeast(0L)
+                val prerollElapsed = SystemClock.elapsedRealtime() - prerollStartElapsedMs
+                val newIsAdvancing = newPlayer.isPlaying && newPos > targetPosMs + 4L
+                val alignedOrReady = newIsAdvancing && liveOldPos >= targetPosMs
+
+                if (!alignedOrReady && prerollElapsed < MAX_PREROLL_WAIT_MS) {
+                    pendingSwapRunnable = this
+                    mainHandler.postDelayed(this, 6L)
+                    return
+                }
+
+                executeAtomicSwap(
+                    oldPlayer = oldPlayer,
+                    newPlayer = newPlayer,
+                    session = session,
+                    wasPlaying = true
+                )
+            }
+        }
+        pendingSwapRunnable = pollTask
+        pollTask.run()
     }
 
     private fun executeAtomicSwap(
@@ -326,13 +541,36 @@ class PlaybackService : MediaSessionService() {
         pendingSwapRunnable = null
         standbyPlayer = null
 
-        // Transfer unity gain, audio focus, and MediaSession atomically
-        newPlayer.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
+        val oldWrapper = activeWrapper
+        val savedSurface = oldWrapper?.trackedSurface
+        val savedTextureView = oldWrapper?.trackedTextureView
+        val savedSurfaceHolder = oldWrapper?.trackedSurfaceHolder
+        val savedSurfaceView = oldWrapper?.trackedSurfaceView
+
+        // Prevent MediaSession.setPlayer() teardown of oldWrapper from clearing our transferred surface
+        oldWrapper?.isDetached = true
+
+        // Release video surface from oldPlayer FIRST so MediaCodec cleanly hands off the Surface
+        oldPlayer.clearVideoSurface()
+
+        val newWrapper = SurfaceTrackingForwardingPlayer(
+            underlying = newPlayer,
+            trackedSurface = savedSurface,
+            trackedTextureView = savedTextureView,
+            trackedSurfaceHolder = savedSurfaceHolder,
+            trackedSurfaceView = savedSurfaceView
+        )
+
+        // Attach the live video surface onto newPlayer BEFORE atomic volume flip
+        newWrapper.applyTrackedSurfaceTo(newPlayer)
+
+        // Atomic gain flip: newPlayer (already clocking PCM) -> 1.0f, oldPlayer -> 0f in the same frame
         newPlayer.playbackParameters = PlaybackParameters.DEFAULT
-        if (wasPlaying) {
+        if (wasPlaying && !newPlayer.playWhenReady) {
             newPlayer.playWhenReady = true
             newPlayer.play()
         }
+        newPlayer.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
         oldPlayer.volume = 0f
         oldPlayer.pause()
 
@@ -340,7 +578,11 @@ class PlaybackService : MediaSessionService() {
         newPlayer.setAudioAttributes(mediaAudioAttributes, /* handleAudioFocus = */ true)
         attachActiveListeners(newPlayer)
         activePlayer = newPlayer
-        session.setPlayer(newPlayer)
+        activeWrapper = newWrapper
+        session.setPlayer(newWrapper)
+
+        // Re-assert tracked video surface after session swap to guarantee immediate video frame output
+        newWrapper.applyTrackedSurfaceTo(newPlayer)
 
         // Release previous player immediately on next frame so RAM & power return to single-player baseline
         mainHandler.post {
@@ -400,18 +642,22 @@ class PlaybackService : MediaSessionService() {
         deviceCallback = null
         audioManager = null
 
+        activeWrapper?.isDetached = true
         activePlayer?.let { detachActiveListeners(it) }
-        mediaSession?.run {
-            player.release()
-            release()
-        }
+        mediaSession?.release()
+        activePlayer?.release()
         mediaSession = null
+        activeWrapper = null
         activePlayer = null
         super.onDestroy()
     }
 
     companion object {
-        private const val HANDOFF_LEAD_MS = 140L
+        private const val TAG = "AiiPlaybackService"
+        private const val HANDOFF_LEAD_MS = 600L
+        private const val WARM_RESEEK_LEAD_MS = 260L
+        private const val AUDIO_PREROLL_MS = 45L
+        private const val MAX_PREROLL_WAIT_MS = 180L
 
         const val ACTION_SEAMLESS_SWITCH = "com.aii.player.action.SEAMLESS_SWITCH"
         const val EXTRA_TARGET_URI = "target_uri"

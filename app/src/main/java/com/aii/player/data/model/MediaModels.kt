@@ -76,6 +76,7 @@ data class LibraryTrack(
     val thumbnailUri: String? get() = audioItem?.uriString ?: videoItem?.uriString
     val thumbnailAlbumId: Long? get() = audioItem?.albumId
     val isVideoThumbnail: Boolean get() = audioItem == null
+    val favoriteKey: String get() = audioItem?.uriString ?: videoItem?.uriString ?: trackId
 
     fun uriForMode(mode: PlaybackMode): String = when (mode) {
         PlaybackMode.AUDIO -> audioItem?.uriString ?: requireNotNull(videoItem).uriString

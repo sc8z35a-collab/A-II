@@ -96,4 +96,34 @@ class LibraryDatabaseTest {
         assertFalse("query-5" in afterDelete)
         assertEquals("query-12", afterDelete.first())
     }
+
+    @Test
+    fun favorites_togglePersistsCorrectly() {
+        val songKey = "content://media/external/audio/media/55"
+        val videoKey = "content://media/external/video/media/88"
+        assertTrue(db.getFavoriteKeys().isEmpty())
+
+        db.setFavorite(songKey, true)
+        db.setFavorite(videoKey, true)
+        assertEquals(setOf(songKey, videoKey), db.getFavoriteKeys())
+
+        db.setFavorite(songKey, false)
+        assertEquals(setOf(videoKey), db.getFavoriteKeys())
+    }
+
+    @Test
+    fun playHistory_recordsAndUpdatesTimestamps() {
+        val songKey = "content://media/external/audio/media/77"
+        val videoKey = "content://media/external/video/media/99"
+
+        db.recordPlayed(listOf(songKey, videoKey), playedAtMs = 10_000L)
+        val first = db.getPlayHistory()
+        assertEquals(10_000L, first[songKey])
+        assertEquals(10_000L, first[videoKey])
+
+        db.recordPlayed(listOf(songKey), playedAtMs = 25_000L)
+        val updated = db.getPlayHistory()
+        assertEquals(25_000L, updated[songKey])
+        assertEquals(10_000L, updated[videoKey])
+    }
 }
