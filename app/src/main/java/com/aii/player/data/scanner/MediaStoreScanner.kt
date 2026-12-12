@@ -1,18 +1,51 @@
 package com.aii.player.data.scanner
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import com.aii.player.data.model.AudioItem
 import com.aii.player.data.model.VideoItem
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class MediaScanResult<T>(
+    val items: List<T>,
+    val authoritative: Boolean
+)
+
 class MediaStoreScanner(private val context: Context) {
 
-    suspend fun scanAudioFiles(): List<AudioItem> = withContext(Dispatchers.IO) {
+    fun hasAudioPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun hasVideoPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    suspend fun scanAudioFiles(): List<AudioItem> = scanAudioFilesWithStatus().items
+
+    suspend fun scanAudioFilesWithStatus(): MediaScanResult<AudioItem> = withContext(Dispatchers.IO) {
+        if (!hasAudioPermission()) {
+            return@withContext MediaScanResult(emptyList(), authoritative = false)
+        }
         val items = ArrayList<AudioItem>()
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val projectionList = mutableListOf(
@@ -37,11 +70,18 @@ class MediaStoreScanner(private val context: Context) {
         val projection = projectionList.toTypedArray()
 
         // Include downloaded music even if IS_MUSIC metadata flag is absent,
-        // while excluding system tones and all voice/call recording files.
-        val selection = "${MediaStore.Audio.Media.DURATION} >= ? AND ${MediaStore.Audio.Media.SIZE} > 0"
+        // while excluding system tones, pending/trashed items, and all voice/call recording files.
+        val selection = buildString {
+            append("${MediaStore.Audio.Media.DURATION} >= ? AND ${MediaStore.Audio.Media.SIZE} > 0")
+            append(" AND ${MediaStore.MediaColumns.IS_PENDING} = 0")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                append(" AND ${MediaStore.MediaColumns.IS_TRASHED} = 0")
+            }
+        }
         val selectionArgs = arrayOf("1000")
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
 
+        var querySucceeded = false
         runCatching {
             context.contentResolver.query(
                 collection,
@@ -50,6 +90,7 @@ class MediaStoreScanner(private val context: Context) {
                 selectionArgs,
                 sortOrder
             )?.use { cursor ->
+                querySucceeded = true
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                 val displayNameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
@@ -110,10 +151,15 @@ class MediaStoreScanner(private val context: Context) {
                 }
             }
         }
-        items
+        MediaScanResult(items = items, authoritative = querySucceeded)
     }
 
-    suspend fun scanVideoFiles(): List<VideoItem> = withContext(Dispatchers.IO) {
+    suspend fun scanVideoFiles(): List<VideoItem> = scanVideoFilesWithStatus().items
+
+    suspend fun scanVideoFilesWithStatus(): MediaScanResult<VideoItem> = withContext(Dispatchers.IO) {
+        if (!hasVideoPermission()) {
+            return@withContext MediaScanResult(emptyList(), authoritative = false)
+        }
         val items = ArrayList<VideoItem>()
         val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
@@ -131,10 +177,17 @@ class MediaStoreScanner(private val context: Context) {
             MediaStore.Video.Media.RELATIVE_PATH
         )
 
-        val selection = "${MediaStore.Video.Media.DURATION} >= ? AND ${MediaStore.Video.Media.SIZE} > 0"
+        val selection = buildString {
+            append("${MediaStore.Video.Media.DURATION} >= ? AND ${MediaStore.Video.Media.SIZE} > 0")
+            append(" AND ${MediaStore.MediaColumns.IS_PENDING} = 0")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                append(" AND ${MediaStore.MediaColumns.IS_TRASHED} = 0")
+            }
+        }
         val selectionArgs = arrayOf("1000")
         val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
 
+        var querySucceeded = false
         runCatching {
             context.contentResolver.query(
                 collection,
@@ -143,6 +196,7 @@ class MediaStoreScanner(private val context: Context) {
                 selectionArgs,
                 sortOrder
             )?.use { cursor ->
+                querySucceeded = true
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
                 val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
@@ -193,7 +247,7 @@ class MediaStoreScanner(private val context: Context) {
                 }
             }
         }
-        items
+        MediaScanResult(items = items, authoritative = querySucceeded)
     }
 
     companion object {

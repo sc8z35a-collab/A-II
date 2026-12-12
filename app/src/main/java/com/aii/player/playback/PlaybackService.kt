@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -26,6 +27,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
@@ -36,6 +38,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.aii.player.MainActivity
+import com.aii.player.verification.SystemAudioInspector
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -169,10 +172,8 @@ class PlaybackService : MediaSessionService() {
     private var audioManager: AudioManager? = null
     private var deviceCallback: AudioDeviceCallback? = null
 
-    private val mediaAudioAttributes = AudioAttributes.Builder()
-        .setUsage(C.USAGE_MEDIA)
-        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-        .build()
+    private val mediaAudioAttributes: AudioAttributes =
+        LosslessRenderersFactory.LOSSLESS_AUDIO_ATTRIBUTES
 
     private val errorRecoveryListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -296,17 +297,7 @@ class PlaybackService : MediaSessionService() {
             .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .build()
             .apply {
-                volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
-                playbackParameters = PlaybackParameters(
-                    LosslessRenderersFactory.ENFORCED_SPEED,
-                    LosslessRenderersFactory.ENFORCED_PITCH
-                )
-                // Always select full native video resolution & highest bitrate without viewport downscaling
-                trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .clearVideoSizeConstraints()
-                    .setViewportSize(Int.MAX_VALUE, Int.MAX_VALUE, true)
-                    .setForceHighestSupportedBitrate(true)
-                    .build()
+                LosslessRenderersFactory.applyUnconstrainedLosslessParameters(this, unityVolume = true)
             }
     }
 
@@ -684,6 +675,21 @@ class PlaybackService : MediaSessionService() {
         val manager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         val callback = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                activePlayer?.audioFormat?.let { format ->
+                    if (format.sampleRate > 0) {
+                        val targetEncoding = when {
+                            Util.isEncodingHighResolutionPcm(format.pcmEncoding) -> AudioFormat.ENCODING_PCM_FLOAT
+                            format.pcmEncoding == C.ENCODING_PCM_8BIT -> AudioFormat.ENCODING_PCM_8BIT
+                            else -> AudioFormat.ENCODING_PCM_16BIT
+                        }
+                        SystemAudioInspector.tryConfigureUsbBitPerfect(
+                            context = this@PlaybackService,
+                            sampleRateHz = format.sampleRate,
+                            encoding = targetEncoding,
+                            channelMask = Util.getAudioTrackChannelConfig(format).coerceAtLeast(0)
+                        )
+                    }
+                }
                 AudioDiagnosticsMonitor.refreshSystemOutput(this@PlaybackService)
             }
 

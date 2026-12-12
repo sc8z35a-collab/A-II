@@ -21,6 +21,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -55,7 +57,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -147,10 +148,15 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (canEnterVideoPipNow()) {
+            val aspect = if (viewModel.selectedTab.value == MainTab.SHORTS) {
+                viewModel.shortsVideoAspectRatio.value
+            } else {
+                viewModel.videoAspectRatio.value
+            }
             runCatching {
                 enterPictureInPictureMode(
                     buildVideoPipParams(
-                        aspectRatio = viewModel.videoAspectRatio.value,
+                        aspectRatio = aspect,
                         autoEnter = true
                     )
                 )
@@ -167,12 +173,13 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun canEnterVideoPipNow(): Boolean {
+        if (!viewModel.pipEnabled.value) return false
+        if (viewModel.selectedTab.value == MainTab.SHORTS) {
+            return viewModel.isShortsPlaying.value && viewModel.shortFeedVideos.value.isNotEmpty()
+        }
         val track = viewModel.currentTrack.value ?: return false
-        val isVideoViewportVisible = viewModel.isNowPlayingExpanded.value ||
-            viewModel.selectedTab.value == MainTab.SHORTS
-        return viewModel.pipEnabled.value &&
+        return viewModel.isNowPlayingExpanded.value &&
             viewModel.isPlaying.value &&
-            isVideoViewportVisible &&
             viewModel.currentMode.value == PlaybackMode.VIDEO &&
             track.hasVideo
     }
@@ -263,12 +270,21 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         }
     }
 
+    // Non-blocking feedback Toast when background lossless PNG extraction completes
+    LaunchedEffect(Unit) {
+        viewModel.captureFeedback.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val mediaLibraryMode by viewModel.mediaLibraryMode.collectAsStateWithLifecycle()
     val shortFeedVideos by viewModel.shortFeedVideos.collectAsStateWithLifecycle()
     val activeShortUri by viewModel.activeShortUri.collectAsStateWithLifecycle()
     val shortJumpNonce by viewModel.shortJumpNonce.collectAsStateWithLifecycle()
     val isShortRandomMode by viewModel.isShortRandomMode.collectAsStateWithLifecycle()
+    val isShortsPlaying by viewModel.isShortsPlaying.collectAsStateWithLifecycle()
+    val shortsVideoAspectRatio by viewModel.shortsVideoAspectRatio.collectAsStateWithLifecycle()
     val shuffleMediaKind by viewModel.shuffleMediaKind.collectAsStateWithLifecycle()
     val shuffledSongs by viewModel.shuffledSongs.collectAsStateWithLifecycle()
     val shuffledVideos by viewModel.shuffledVideos.collectAsStateWithLifecycle()
@@ -282,6 +298,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val showArtistName by viewModel.showArtistName.collectAsStateWithLifecycle()
     val showVideoThumbnails by viewModel.showVideoThumbnails.collectAsStateWithLifecycle()
     val pipEnabled by viewModel.pipEnabled.collectAsStateWithLifecycle()
+    val autoHidePlayerUi by viewModel.autoHidePlayerUi.collectAsStateWithLifecycle()
     val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
 
     val tracks by viewModel.libraryTracks.collectAsStateWithLifecycle()
@@ -304,10 +321,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     val isNowPlayingExpanded by viewModel.isNowPlayingExpanded.collectAsStateWithLifecycle()
 
-    val signalPath by viewModel.signalPath.collectAsStateWithLifecycle()
-    val verificationReport by viewModel.verificationReport.collectAsStateWithLifecycle()
-    val isVerifying by viewModel.isVerifying.collectAsStateWithLifecycle()
-
     var pairDialogRequest by remember { mutableStateOf<PairDialogRequest?>(null) }
     var unlinkConfirmRequest by remember { mutableStateOf<UnlinkConfirmRequest?>(null) }
     var lastBackPressElapsedMs by remember { mutableLongStateOf(0L) }
@@ -322,14 +335,22 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         isNowPlayingExpanded,
         isShortsTab,
         isPlaying,
-        videoAspectRatio
+        isShortsPlaying,
+        shortFeedVideos.size,
+        videoAspectRatio,
+        shortsVideoAspectRatio
     ) {
-        val autoEnter = pipEnabled &&
-            isPlaying &&
-            (isNowPlayingExpanded || isShortsTab) &&
-            currentMode == PlaybackMode.VIDEO &&
-            currentTrack?.hasVideo == true
-        (context as? MainActivity)?.updatePipConfiguration(autoEnter, videoAspectRatio)
+        val autoEnter = if (isShortsTab) {
+            pipEnabled && isShortsPlaying && shortFeedVideos.isNotEmpty()
+        } else {
+            pipEnabled &&
+                isPlaying &&
+                isNowPlayingExpanded &&
+                currentMode == PlaybackMode.VIDEO &&
+                currentTrack?.hasVideo == true
+        }
+        val activeAspect = if (isShortsTab) shortsVideoAspectRatio else videoAspectRatio
+        (context as? MainActivity)?.updatePipConfiguration(autoEnter, activeAspect)
     }
 
     // Build unified Favorites list (favorited visible songs in blue + favorited visible videos in red)
@@ -466,10 +487,12 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             isSearchOpen -> viewModel.setSearchOpen(false)
             isHiddenManagerOpen -> viewModel.setHiddenManagerOpen(false)
             isSettingsOpen -> viewModel.setSettingsOpen(false)
+            // Pressing Android Back ONCE in SHORT immediately returns to the normal list screen
+            isShortsTab -> viewModel.exitShortsToNormal()
+            selectedTab == MainTab.FAVORITES -> viewModel.exitFavoritesToPreviousTab()
             else -> {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastBackPressElapsedMs <= DOUBLE_BACK_EXIT_WINDOW_MS) {
-                    if (isShortsTab) viewModel.saveCurrentShortProgress()
                     (context as? Activity)?.finish()
                 } else {
                     lastBackPressElapsedMs = now
@@ -484,7 +507,6 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val topBarHeightDp = with(density) { chromeState.topBarHeightPx.toDp() }.coerceAtLeast(statusBarTopDp + 44.dp)
     val tabBarHeightDp = 38.dp
     val tabBarHeightPx = with(density) { tabBarHeightDp.toPx() }
-    val shortsBottomChromeDp = navBarBottomDp + tabBarHeightDp
     val showMiniPlayer = currentTrack != null && !isShortsTab
     val miniPlayerAllowanceDp = if (showMiniPlayer) 64.dp else 0.dp
     val listBottomPaddingDp = navBarBottomDp + tabBarHeightDp + miniPlayerAllowanceDp
@@ -509,7 +531,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     }
     val isPlayerFullyExpanded by remember {
         derivedStateOf {
-            (playerExpandProgress > 0.94f && playerDismissUpPx == 0f) ||
+            (!isDraggingSheet && playerExpandProgress >= 0.995f && playerDismissUpPx == 0f) ||
                 (isInPipMode && !isShortsTab)
         }
     }
@@ -536,7 +558,12 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 AnimatedContent(
                     targetState = Pair(selectedTab, mediaLibraryMode),
                     transitionSpec = {
-                        fadeIn(tween(150)) togetherWith fadeOut(tween(110))
+                        // Zero wait time when entering or leaving SHORT
+                        if (targetState.first == MainTab.SHORTS || initialState.first == MainTab.SHORTS) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            fadeIn(tween(140)) togetherWith fadeOut(tween(100))
+                        }
                     },
                     label = "mainTabTransition"
                 ) { (tab, mode) ->
@@ -553,7 +580,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                 topContentPadding = topBarHeightDp,
                                 bottomContentPadding = listBottomPaddingDp,
                                 nestedScrollConnection = chromeState.nestedScrollConnection,
-                                onRefresh = viewModel::refreshMedia,
+                                onRefresh = { viewModel.refreshMedia() },
                                 onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
                                 onTrackClick = { list, index ->
                                     viewModel.playFromList(list, index, PlaybackMode.AUDIO)
@@ -574,7 +601,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                 topContentPadding = topBarHeightDp,
                                 bottomContentPadding = listBottomPaddingDp,
                                 nestedScrollConnection = chromeState.nestedScrollConnection,
-                                onRefresh = viewModel::refreshMedia,
+                                onRefresh = { viewModel.refreshMedia() },
                                 onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
                                 onPlayVideo = viewModel::playVideoDirectly,
                                 onLongPressVideo = ::handleVideoLongPress,
@@ -588,21 +615,17 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             shortJumpNonce = shortJumpNonce,
                             isRandomMode = isShortRandomMode,
                             favoriteKeys = favoriteKeys,
-                            player = player,
-                            isPlaying = isPlaying,
+                            shortsPool = viewModel.shortsPool,
                             isInPipMode = isInPipMode,
                             hasPermission = hasMediaPermission,
                             showArtistName = showArtistName,
-                            playbackAnchorFlow = viewModel.playbackAnchor,
-                            videoAspectRatioFlow = viewModel.videoAspectRatio,
-                            videoSurfaceRebindNonceFlow = viewModel.videoSurfaceRebindNonce,
-                            bottomChromePadding = shortsBottomChromeDp,
                             onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
-                            onActivePageChanged = viewModel::onShortPageChanged,
-                            onTogglePlayPause = { viewModel.coordinator.togglePlayPause() },
-                            onSeekTo = { viewModel.coordinator.seekTo(it) },
+                            onTargetPageChanged = viewModel::onShortTargetPageChanged,
+                            onTogglePlayPause = viewModel::toggleShortPlayPause,
+                            onSeekTo = viewModel::seekShortTo,
                             onToggleFavorite = viewModel::toggleFavorite,
-                            onToggleRandomMode = viewModel::toggleShortRandomMode
+                            onToggleRandomMode = viewModel::toggleShortRandomMode,
+                            onCaptureFrame = viewModel::captureVideoFrame
                         )
 
                         MainTab.SHUFFLE -> ShuffleScreen(
@@ -645,7 +668,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             topContentPadding = topBarHeightDp,
                             bottomContentPadding = listBottomPaddingDp,
                             nestedScrollConnection = chromeState.nestedScrollConnection,
-                            onRefresh = viewModel::refreshMedia,
+                            onRefresh = { viewModel.refreshMedia() },
                             onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
                             onTrackClick = { list, index ->
                                 val picked = list[index]
@@ -682,9 +705,12 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             )
                     ) {
                         SlimTopSearchBar(
+                            isFavoritesSelected = selectedTab == MainTab.FAVORITES,
+                            hasFavorites = favoriteTracks.isNotEmpty(),
                             isDenseGridMode = isDenseGridMode,
                             hasHiddenItems = hiddenUris.isNotEmpty(),
                             onSearchClick = { viewModel.setSearchOpen(true) },
+                            onToggleFavorites = viewModel::toggleFavoritesTab,
                             onOpenHiddenManager = { viewModel.setHiddenManagerOpen(true) },
                             onToggleDenseGrid = viewModel::toggleDenseGridMode,
                             onOpenSettings = { viewModel.setSettingsOpen(true) }
@@ -692,8 +718,8 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                     }
                 }
 
-                // 3. Bottom Chrome Overlay: MiniPlayerBar (hidden on Shorts) + Ultra-slim 38dp 4-Tab BottomBar
-                if (!isInPipMode) {
+                // 3. Bottom Chrome Overlay: COMPLETELY HIDDEN during SHORT playback & PiP
+                if (!isInPipMode && !isShortsTab) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -705,7 +731,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             AnimatedVisibility(
-                                visible = activeTrack != null && !isShortsTab,
+                                visible = activeTrack != null,
                                 enter = slideInVertically(
                                     initialOffsetY = { it },
                                     animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
@@ -759,7 +785,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                 }
                             }
 
-                            // Ultra-slim 38dp icon-only bottom bar: [ 曲/動画トグル | SHORT | シャッフル | お気に入り ]
+                            // Ultra-slim 38dp 3-tab icon-only bottom bar: [ 曲/動画トグル | SHORT | シャッフル ]
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -768,12 +794,12 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                 SlimBottomBar(
                                     selectedTab = selectedTab,
                                     mediaLibraryMode = mediaLibraryMode,
-                                    isInteractive = isBottomBarInteractive || isShortsTab,
+                                    isInteractive = isBottomBarInteractive,
                                     onSelectTab = viewModel::selectTab,
                                     modifier = Modifier
                                         .onSizeChanged { chromeState.bottomBarHeightPx = it.height.toFloat().coerceAtLeast(1f) }
                                         .graphicsLayer {
-                                            val hidden = if (isShortsTab) 0f else chromeState.bottomBarHidden
+                                            val hidden = chromeState.bottomBarHidden
                                             translationY = tabBarHeightPx * hidden
                                             alpha = (1f - hidden).coerceIn(0f, 1f)
                                         }
@@ -823,7 +849,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 5. App-local Hidden Manager Overlay (below NowPlaying so hidden videos play fullscreen cleanly)
+        // 5. App-local Hidden Manager Overlay (supports long-press drag-scroll range selection)
         AnimatedVisibility(
             visible = isHiddenManagerOpen && !isInPipMode,
             enter = slideInHorizontally(
@@ -850,7 +876,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             )
         }
 
-        // 6. Settings Overlay
+        // 6. Clean Settings Overlay (tests removed; includes auto-hide UI toggle)
         AnimatedVisibility(
             visible = isSettingsOpen && !isInPipMode,
             enter = slideInHorizontally(
@@ -863,16 +889,14 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
             ) + fadeOut(tween(150))
         ) {
             VerificationScreen(
-                signalPath = signalPath,
-                report = verificationReport,
-                isVerifying = isVerifying,
                 showArtistName = showArtistName,
                 showVideoThumbnails = showVideoThumbnails,
                 pipEnabled = pipEnabled,
+                autoHidePlayerUi = autoHidePlayerUi,
                 onToggleShowArtistName = viewModel::setShowArtistName,
                 onToggleShowVideoThumbnails = viewModel::setShowVideoThumbnails,
                 onTogglePipEnabled = viewModel::setPipEnabled,
-                onRunSelfTest = viewModel::runLosslessSelfTest,
+                onToggleAutoHidePlayerUi = viewModel::setAutoHidePlayerUi,
                 onBack = { viewModel.setSettingsOpen(false) }
             )
         }
@@ -906,8 +930,10 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 isFavorite = isCurrentFav,
                 showArtistName = showArtistName,
                 showVideoThumbnails = showVideoThumbnails,
+                autoHideControls = autoHidePlayerUi,
                 playbackAnchorFlow = viewModel.playbackAnchor,
                 videoAspectRatioFlow = viewModel.videoAspectRatio,
+                qualityBadgesFlow = viewModel.qualityBadges,
                 videoSurfaceRebindNonceFlow = viewModel.videoSurfaceRebindNonce,
                 foregroundNonceFlow = viewModel.foregroundNonce,
                 repeatMode = repeatMode,
@@ -918,21 +944,31 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 },
                 onSheetDragDelta = { deltaY ->
                     val h = rootHeightPx.coerceAtLeast(1f)
-                    if (playerDismissUpPx < 0f || (playerExpandProgress >= 0.999f && deltaY < 0f)) {
+                    if (playerDismissUpPx < 0f || (playerExpandProgress >= 0.92f && deltaY < 0f)) {
+                        if (playerExpandProgress < 1f) {
+                            playerExpandProgress = 1f
+                        }
                         playerDismissUpPx = (playerDismissUpPx + deltaY).coerceIn(-h, 0f)
                         if (playerDismissUpPx >= 0f) {
                             playerDismissUpPx = 0f
                         }
                     } else {
-                        playerExpandProgress = (playerExpandProgress - deltaY / h).coerceIn(0f, 1f)
+                        val nextExpand = playerExpandProgress - deltaY / h
+                        if (nextExpand > 1f) {
+                            playerExpandProgress = 1f
+                            playerDismissUpPx = ((1f - nextExpand) * h).coerceIn(-h, 0f)
+                        } else {
+                            playerExpandProgress = nextExpand.coerceIn(0f, 1f)
+                        }
                     }
                 },
                 onSheetDragEnd = { velocityY ->
                     isDraggingSheet = false
                     val h = rootHeightPx.coerceAtLeast(1f)
                     if (playerDismissUpPx < -1f) {
-                        val shouldDismissUp = velocityY < -220f ||
-                            (velocityY <= 180f && playerDismissUpPx < -h * 0.055f)
+                        // Effortless upward swipe minimization
+                        val shouldDismissUp = velocityY < -110f ||
+                            (velocityY <= 240f && playerDismissUpPx < -h * 0.03f)
                         sheetAnimJob?.cancel()
                         sheetAnimJob = scope.launch {
                             if (shouldDismissUp) {
@@ -942,7 +978,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                     initialVelocity = velocityY,
                                     animationSpec = spring(
                                         dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = 400f
+                                        stiffness = 440f
                                     )
                                 ) { v, _ -> playerDismissUpPx = v }
                                 viewModel.setNowPlayingExpanded(false)
@@ -974,6 +1010,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 onCycleRepeat = { viewModel.coordinator.cycleRepeatMode() },
                 onToggleFavorite = { viewModel.toggleFavorite(activeTrack.favoriteKey) },
                 onOpenPairDialog = { handleTrackLongPress(activeTrack) },
+                onCaptureFrame = viewModel::captureVideoFrame,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -1040,11 +1077,10 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
 }
 
 /**
- * Ultra-slim 38dp icon-only pure OLED black bottom bar:
+ * Ultra-slim 38dp 3-tab icon-only pure OLED black bottom bar (hidden during SHORT playback):
  * 1. Unified 曲 <-> 動画 toggle (Blue music / Red video; tap toggles mode)
- * 2. SHORT (vertical fullscreen short video feed)
+ * 2. SHORT (fullscreen zero-delay vertical short video feed)
  * 3. シャッフル
- * 4. お気に入り
  */
 @Composable
 private fun SlimBottomBar(
@@ -1092,15 +1128,6 @@ private fun SlimBottomBar(
                 activeColor = AccentCyan,
                 enabled = isInteractive,
                 onClick = { onSelectTab(MainTab.SHUFFLE) },
-                modifier = Modifier.weight(1f)
-            )
-            SlimBottomIconItem(
-                icon = Icons.Rounded.Favorite,
-                contentDescription = "お気に入り",
-                selected = selectedTab == MainTab.FAVORITES,
-                activeColor = AccentCyan,
-                enabled = isInteractive,
-                onClick = { onSelectTab(MainTab.FAVORITES) },
                 modifier = Modifier.weight(1f)
             )
         }

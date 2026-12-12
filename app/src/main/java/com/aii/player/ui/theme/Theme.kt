@@ -18,6 +18,7 @@ val SongBlue = Color(0xFF66B2FF)         // High-contrast readable blue for song
 val VideoRed = Color(0xFFFF6675)         // High-contrast readable red for video text
 val HighlightRed = Color(0xFFFF334B)     // Vivid red for search match highlights
 val VerifiedTeal = Color(0xFF2F8BFF)     // Unified blue verdict accent
+val QualityAqua = Color(0xFF4DD8FF)      // Crisp light blue for HI RES / HI AUDIO badges
 val FailMuted = Color(0xFFFF6675)
 val TextPrimary = Color(0xFFF4F7FC)      // Crisp readable white for settings & chrome
 val TextSecondary = Color(0xFF9EACC2)

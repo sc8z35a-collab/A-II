@@ -100,6 +100,12 @@ object AudioDiagnosticsMonitor {
             eventTime: AnalyticsListener.EventTime,
             audioTrackConfig: AudioSink.AudioTrackConfig
         ) {
+            SystemAudioInspector.tryConfigureUsbBitPerfect(
+                context = context,
+                sampleRateHz = audioTrackConfig.sampleRate,
+                encoding = audioTrackConfig.encoding,
+                channelMask = audioTrackConfig.channelConfig
+            )
             refreshSystemOutput(context)
             _signalPath.update {
                 it.copy(

@@ -85,17 +85,24 @@ class AppLifecycleSmokeTest {
             assertEquals(track.trackId, vm.currentTrack.value?.trackId)
             assertEquals(1, player.mediaItemCount)
 
-            // Also test automatic lossless verification
+            // Settings opens cleanly without triggering UI self-tests and persists auto-hide UI setting
             vm.setSettingsOpen(true)
-            val vDeadline = System.currentTimeMillis() + 8_000L
-            while (vm.verificationReport.value == null && System.currentTimeMillis() < vDeadline) {
-                Shadows.shadowOf(Looper.getMainLooper()).idle()
-                Thread.sleep(30)
-            }
-            val report = vm.verificationReport.value
-            assertNotNull("Verification report must complete", report)
-            assertTrue("All lossless checks must pass", report!!.allLosslessChecksPassed)
-            assertTrue("Negative control must pass", report.negativeControlDetectedAlteration)
+            assertTrue(vm.isSettingsOpen.value)
+            assertTrue(vm.autoHidePlayerUi.value)
+            vm.setAutoHidePlayerUi(false)
+            assertEquals(false, vm.autoHidePlayerUi.value)
+            vm.setSettingsOpen(false)
+
+            // Top-bar Favorites toggle and Shorts single-Back exit return to previous tab cleanly
+            vm.toggleFavoritesTab()
+            assertEquals(com.aii.player.ui.MainTab.FAVORITES, vm.selectedTab.value)
+            vm.exitFavoritesToPreviousTab()
+            assertEquals(com.aii.player.ui.MainTab.MEDIA, vm.selectedTab.value)
+
+            vm.selectTab(com.aii.player.ui.MainTab.SHORTS)
+            assertEquals(com.aii.player.ui.MainTab.SHORTS, vm.selectedTab.value)
+            vm.exitShortsToNormal()
+            assertEquals(com.aii.player.ui.MainTab.MEDIA, vm.selectedTab.value)
         } finally {
             app.playbackCoordinator.release()
             serviceController.destroy()

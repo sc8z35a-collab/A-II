@@ -42,4 +42,18 @@ class ScrollChromeStateTest {
         assertTrue(state.topBarHidden > 0.99f)
         assertTrue(state.bottomBarHidden < 0.01f)
     }
+
+    @Test
+    fun lightUpwardScroll_settlesBottomTabBarEffortlesslyToMinimized() {
+        val state = ScrollChromeState(CoroutineScope(Dispatchers.Unconfined)).apply {
+            topBarHeightPx = 100f
+            bottomBarHeightPx = 100f
+        }
+
+        // Only 25% upward scroll should still snap bottom tab bar to fully minimized (1f)
+        state.onScrollConsumed(25f)
+        val (topTarget, bottomTarget) = state.computeSettleTargets(flingVelocityY = 180f)
+        assertEquals(0f, topTarget, 0.001f)
+        assertEquals(1f, bottomTarget, 0.001f)
+    }
 }
