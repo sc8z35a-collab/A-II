@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.SystemClock
+import android.view.SurfaceView
 import android.view.TextureView
 import android.view.ViewGroup
 import androidx.annotation.OptIn
@@ -59,6 +60,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
@@ -91,12 +93,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -112,8 +116,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.aii.player.data.model.LibraryTrack
+import com.aii.player.data.model.MediaQualityBadges
 import com.aii.player.data.model.PlaybackMode
+import com.aii.player.playback.FrameCaptureRequest
 import com.aii.player.playback.PlaybackAnchor
+import com.aii.player.ui.components.MediaQualityBadgeRow
 import com.aii.player.ui.components.MediaThumbnail
 import com.aii.player.ui.components.formatDurationMs
 import com.aii.player.ui.theme.AccentCyan
@@ -164,8 +171,10 @@ fun NowPlayingScreen(
     isFavorite: Boolean,
     showArtistName: Boolean,
     showVideoThumbnails: Boolean,
+    autoHideControls: Boolean,
     playbackAnchorFlow: StateFlow<PlaybackAnchor>,
     videoAspectRatioFlow: StateFlow<Float>,
+    qualityBadgesFlow: StateFlow<MediaQualityBadges>,
     videoSurfaceRebindNonceFlow: StateFlow<Int>,
     foregroundNonceFlow: StateFlow<Int>,
     repeatMode: Int,
@@ -181,12 +190,15 @@ fun NowPlayingScreen(
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenPairDialog: () -> Unit,
+    onCaptureFrame: (FrameCaptureRequest) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
     val videoAspectRatio by videoAspectRatioFlow.collectAsStateWithLifecycle()
+    val qualityBadges by qualityBadgesFlow.collectAsStateWithLifecycle()
     val videoSurfaceRebindNonce by videoSurfaceRebindNonceFlow.collectAsStateWithLifecycle()
     val foregroundNonce by foregroundNonceFlow.collectAsStateWithLifecycle()
     val showVideo = mode == PlaybackMode.VIDEO && track.hasVideo && player != null
@@ -194,6 +206,7 @@ fun NowPlayingScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionNonce by remember { mutableIntStateOf(0) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var capturePulse by remember { mutableStateOf(false) }
 
     // Video pinch-to-zoom (up to 10x) and pan state
     var zoomScale by remember(track.trackId, showVideo) { mutableFloatStateOf(1f) }
@@ -201,6 +214,7 @@ fun NowPlayingScreen(
     var panOffsetY by remember(track.trackId, showVideo) { mutableFloatStateOf(0f) }
     var isPinching by remember { mutableStateOf(false) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
+    var videoBoxSize by remember(track.trackId, showVideo) { mutableStateOf(IntSize.Zero) }
 
     // Smooth horizontal 3-slot carousel drag offset (updated synchronously at 120FPS)
     var horizontalDragX by remember { mutableFloatStateOf(0f) }
@@ -212,6 +226,13 @@ fun NowPlayingScreen(
         label = "videoZoom"
     )
     val effectiveZoom = if (isPinching) zoomScale else smoothZoom
+
+    LaunchedEffect(capturePulse) {
+        if (capturePulse) {
+            delay(180L)
+            capturePulse = false
+        }
+    }
 
     fun registerInteraction() {
         interactionNonce++
@@ -238,11 +259,18 @@ fun NowPlayingScreen(
         }
     }
 
-    // Auto-hide ALL UI & system bars after 3.5s of inactivity while playing
-    LaunchedEffect(controlsVisible, isPlaying, isFullyExpanded, isInPipMode, interactionNonce, isScrubbing) {
-        if (isFullyExpanded && !isInPipMode && controlsVisible && isPlaying && !isScrubbing) {
+    // Auto-hide UI & system bars after 3.5s during playback ONLY when autoHideControls setting is ON
+    LaunchedEffect(autoHideControls, controlsVisible, isPlaying, isFullyExpanded, isInPipMode, interactionNonce, isScrubbing) {
+        if (autoHideControls && isFullyExpanded && !isInPipMode && controlsVisible && isPlaying && !isScrubbing) {
             delay(3_500L)
             controlsVisible = false
+        }
+    }
+
+    // Keep controls revealed immediately if user turns auto-hide OFF in Settings
+    LaunchedEffect(autoHideControls) {
+        if (!autoHideControls && !isInPipMode) {
+            controlsVisible = true
         }
     }
 
@@ -399,8 +427,9 @@ fun NowPlayingScreen(
                                 totalDx += delta.x
                                 totalDy += delta.y
 
-                                if (axis == DragAxis.NONE && hypot(totalDx, totalDy) > touchSlop) {
-                                    axis = if (abs(totalDx) >= abs(totalDy)) {
+                                if (axis == DragAxis.NONE && hypot(totalDx, totalDy) > touchSlop * 0.75f) {
+                                    val preferVerticalUp = totalDy < 0f && abs(totalDy) >= abs(totalDx) * 0.68f
+                                    axis = if (!preferVerticalUp && abs(totalDx) >= abs(totalDy)) {
                                         horizontalAnimJob?.cancel()
                                         DragAxis.HORIZONTAL
                                     } else {
@@ -555,23 +584,39 @@ fun NowPlayingScreen(
                             .aspectRatio(ratio)
                     }
 
+                    val useDirectHardwareOverlay = (isFullyExpanded || isInPipMode) &&
+                        horizontalDragX == 0f &&
+                        effectiveZoom <= 1.005f &&
+                        !isPinching
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .clipToBounds(),
                         contentAlignment = Alignment.Center
                     ) {
-                        TextureVideoHost(
-                            player = activePlayer,
-                            rebindNonce = videoSurfaceRebindNonce,
-                            modifier = videoSizingModifier.graphicsLayer {
-                                val z = if (isInPipMode) 1f else effectiveZoom
-                                scaleX = z
-                                scaleY = z
-                                translationX = if (isInPipMode) 0f else panOffsetX
-                                translationY = if (isInPipMode) 0f else panOffsetY
-                            }
-                        )
+                        if (useDirectHardwareOverlay) {
+                            DirectSurfaceVideoHost(
+                                player = activePlayer,
+                                rebindNonce = videoSurfaceRebindNonce,
+                                modifier = videoSizingModifier
+                                    .onSizeChanged { videoBoxSize = it }
+                            )
+                        } else {
+                            TextureVideoHost(
+                                player = activePlayer,
+                                rebindNonce = videoSurfaceRebindNonce,
+                                modifier = videoSizingModifier
+                                    .onSizeChanged { videoBoxSize = it }
+                                    .graphicsLayer {
+                                        val z = if (isInPipMode) 1f else effectiveZoom
+                                        scaleX = z
+                                        scaleY = z
+                                        translationX = if (isInPipMode) 0f else panOffsetX
+                                        translationY = if (isInPipMode) 0f else panOffsetY
+                                    }
+                            )
+                        }
                     }
                 } else {
                     val isVideoOnly = track.audioItem == null
@@ -721,6 +766,12 @@ fun NowPlayingScreen(
                     )
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    if (showVideo && qualityBadges.hasAny) {
+                        MediaQualityBadgeRow(
+                            badges = qualityBadges,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
                     Text(
                         text = track.title,
                         style = if (isLandscape) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
@@ -759,11 +810,60 @@ fun NowPlayingScreen(
 
                 Spacer(modifier = Modifier.height(if (isLandscape) 4.dp else 8.dp))
 
-                // Minimal transport controls: ONLY Play/Pause (centered) and Continuous Play (Repeat)
+                // Minimal transport controls: Left = Lossless PNG Frame Capture (video mode), Center = Play/Pause, Right = Repeat
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
+                    if (showVideo) {
+                        val captureBg by animateColorAsState(
+                            targetValue = if (capturePulse) AccentCyan.copy(alpha = 0.28f) else Color.Transparent,
+                            animationSpec = tween(120),
+                            label = "captureBtnBg"
+                        )
+                        val captureTint by animateColorAsState(
+                            targetValue = if (capturePulse) AccentCyan else TextSecondary,
+                            animationSpec = tween(120),
+                            label = "captureBtnTint"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = if (isLandscape) 24.dp else 20.dp)
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(captureBg)
+                                .clickable {
+                                    val livePosMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    capturePulse = true
+                                    registerInteraction()
+                                    onCaptureFrame(
+                                        FrameCaptureRequest(
+                                            videoUri = track.uriForMode(PlaybackMode.VIDEO),
+                                            title = track.title,
+                                            positionMs = livePosMs,
+                                            zoomScale = effectiveZoom,
+                                            panOffsetX = panOffsetX,
+                                            panOffsetY = panOffsetY,
+                                            stageWidthPx = stageSize.width.toFloat(),
+                                            stageHeightPx = stageSize.height.toFloat(),
+                                            videoBoxWidthPx = videoBoxSize.width.toFloat(),
+                                            videoBoxHeightPx = videoBoxSize.height.toFloat()
+                                        )
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoCamera,
+                                contentDescription = "フレーム抽出",
+                                tint = captureTint,
+                                modifier = Modifier.size(if (isLandscape) 22.dp else 24.dp)
+                            )
+                        }
+                    }
+
                     val playBtnSize = if (isLandscape) 48.dp else 58.dp
                     Surface(
                         shape = RoundedCornerShape(playBtnCorner),
@@ -1078,8 +1178,66 @@ private fun SlidingModeToggle(
 }
 
 /**
+ * Zero-copy hardware overlay SurfaceView host:
+ * - Bypasses TextureView's GLES SurfaceTexture copy so MediaCodec outputs full native resolution
+ *   and true 10-bit HDR10 / HDR10+ / Dolby Vision directly to SurfaceFlinger HWC overlay
+ * - Avoids redundant surface rebinds across unrelated UI recompositions
+ * - Detaches cleanly without touching AudioTrack or causing audio dropouts
+ */
+@Composable
+private fun DirectSurfaceVideoHost(
+    player: Player,
+    rebindNonce: Int,
+    modifier: Modifier = Modifier
+) {
+    var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
+    var boundPlayerRef by remember { mutableStateOf<Player?>(null) }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            SurfaceView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                player.setVideoSurfaceView(this)
+                surfaceViewRef = this
+                boundPlayerRef = player
+            }
+        },
+        update = { view ->
+            if (boundPlayerRef !== player) {
+                player.setVideoSurfaceView(view)
+                boundPlayerRef = player
+            }
+        }
+    )
+
+    LaunchedEffect(player, rebindNonce) {
+        if (rebindNonce > 0) {
+            val sv = surfaceViewRef ?: return@LaunchedEffect
+            player.clearVideoSurfaceView(sv)
+            player.setVideoSurfaceView(sv)
+            boundPlayerRef = player
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose {
+            surfaceViewRef?.let { sv ->
+                player.clearVideoSurfaceView(sv)
+            }
+            if (boundPlayerRef === player) {
+                boundPlayerRef = null
+            }
+        }
+    }
+}
+
+/**
  * Lightweight direct TextureView host:
- * - Fully supports GPU pinch-zoom (up to 10x), pan, clipping, and smooth animations
+ * - Used during GPU pinch-zoom (up to 10x), pan, horizontal swipe carousel, and sheet transitions
  * - Rebinds surface when paired Audio -> Video player swap completes so video never stays blank
  * - Detaches cleanly without touching AudioTrack or causing audio dropouts
  */
@@ -1090,6 +1248,7 @@ private fun TextureVideoHost(
     modifier: Modifier = Modifier
 ) {
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+    var boundPlayerRef by remember { mutableStateOf<Player?>(null) }
 
     AndroidView(
         modifier = modifier,
@@ -1102,10 +1261,14 @@ private fun TextureVideoHost(
                 isOpaque = true
                 player.setVideoTextureView(this)
                 textureViewRef = this
+                boundPlayerRef = player
             }
         },
         update = { view ->
-            player.setVideoTextureView(view)
+            if (boundPlayerRef !== player) {
+                player.setVideoTextureView(view)
+                boundPlayerRef = player
+            }
         }
     )
 
@@ -1114,6 +1277,7 @@ private fun TextureVideoHost(
             val tv = textureViewRef ?: return@LaunchedEffect
             player.clearVideoTextureView(tv)
             player.setVideoTextureView(tv)
+            boundPlayerRef = player
         }
     }
 
@@ -1121,6 +1285,9 @@ private fun TextureVideoHost(
         onDispose {
             textureViewRef?.let { tv ->
                 player.clearVideoTextureView(tv)
+            }
+            if (boundPlayerRef === player) {
+                boundPlayerRef = null
             }
         }
     }

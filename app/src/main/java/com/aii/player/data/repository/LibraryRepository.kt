@@ -1,6 +1,7 @@
 package com.aii.player.data.repository
 
 import android.content.Context
+import android.net.Uri
 import com.aii.player.data.db.LibraryDatabaseHelper
 import com.aii.player.data.model.AudioItem
 import com.aii.player.data.model.LibraryMergeEngine
@@ -8,11 +9,22 @@ import com.aii.player.data.model.LibraryTrack
 import com.aii.player.data.model.MediaPair
 import com.aii.player.data.model.VideoItem
 import com.aii.player.data.scanner.MediaStoreScanner
+import com.aii.player.ui.components.FastThumbnailEngine
+import java.io.FileNotFoundException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+data class DeviceMediaSnapshot(
+    val existingAudioUris: Set<String>? = null,
+    val existingVideoUris: Set<String>? = null,
+    val recentlyPurgedUris: Set<String> = emptySet(),
+    val revision: Long = 0L
+)
 
 class LibraryRepository(context: Context) {
 
@@ -20,9 +32,12 @@ class LibraryRepository(context: Context) {
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val dbHelper = LibraryDatabaseHelper(appContext)
     private val scanner = MediaStoreScanner(appContext)
+    private val refreshMutex = Mutex()
 
     private var rawAudioItems: List<AudioItem> = emptyList()
     private var rawVideoItems: List<VideoItem> = emptyList()
+    private var hasAuthoritativeAudioScan = false
+    private var hasAuthoritativeVideoScan = false
 
     private val _audioItems = MutableStateFlow<List<AudioItem>>(emptyList())
     val audioItems: StateFlow<List<AudioItem>> = _audioItems.asStateFlow()
@@ -48,6 +63,9 @@ class LibraryRepository(context: Context) {
     private val _libraryTracks = MutableStateFlow<List<LibraryTrack>>(emptyList())
     val libraryTracks: StateFlow<List<LibraryTrack>> = _libraryTracks.asStateFlow()
 
+    private val _deviceMediaSnapshot = MutableStateFlow(DeviceMediaSnapshot())
+    val deviceMediaSnapshot: StateFlow<DeviceMediaSnapshot> = _deviceMediaSnapshot.asStateFlow()
+
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
@@ -68,6 +86,11 @@ class LibraryRepository(context: Context) {
 
     private val _pipEnabled = MutableStateFlow(prefs.getBoolean(KEY_PIP_ENABLED, false))
     val pipEnabled: StateFlow<Boolean> = _pipEnabled.asStateFlow()
+
+    private val _autoHidePlayerUi = MutableStateFlow(prefs.getBoolean(KEY_AUTO_HIDE_PLAYER_UI, true))
+    val autoHidePlayerUi: StateFlow<Boolean> = _autoHidePlayerUi.asStateFlow()
+
+    fun hasAnyMediaPermission(): Boolean = scanner.hasAudioPermission() || scanner.hasVideoPermission()
 
     fun getLastShortUri(): String? = prefs.getString(KEY_LAST_SHORT_URI, null)
 
@@ -98,30 +121,228 @@ class LibraryRepository(context: Context) {
         prefs.edit().putBoolean(KEY_PIP_ENABLED, enabled).apply()
     }
 
-    suspend fun refreshAll() {
-        _isScanning.value = true
+    fun setAutoHidePlayerUi(enabled: Boolean) {
+        _autoHidePlayerUi.value = enabled
+        prefs.edit().putBoolean(KEY_AUTO_HIDE_PLAYER_UI, enabled).apply()
+    }
+
+    suspend fun refreshAll(showScanningIndicator: Boolean = true) = refreshMutex.withLock {
+        if (showScanningIndicator) {
+            _isScanning.value = true
+        }
         try {
+            val prevAudioUris = if (hasAuthoritativeAudioScan) rawAudioItems.mapTo(HashSet()) { it.uriString } else emptySet()
+            val prevVideoUris = if (hasAuthoritativeVideoScan) rawVideoItems.mapTo(HashSet()) { it.uriString } else emptySet()
+
             val scanResult = withContext(Dispatchers.IO) {
-                _searchHistory.value = dbHelper.getSearchHistory()
-                _favoriteKeys.value = dbHelper.getFavoriteKeys()
-                _playHistory.value = dbHelper.getPlayHistory()
+                val audioScan = scanner.scanAudioFilesWithStatus()
+                val videoScan = scanner.scanVideoFilesWithStatus()
+
+                val authoritativeAudioUris = if (audioScan.authoritative) {
+                    audioScan.items.mapTo(HashSet()) { it.uriString }
+                } else {
+                    null
+                }
+                val authoritativeVideoUris = if (videoScan.authoritative) {
+                    videoScan.items.mapTo(HashSet()) { it.uriString }
+                } else {
+                    null
+                }
+
+                // Capture existing pairs BEFORE pruning so paired fallback thumbnail keys are also purged
+                val pairsBeforePrune = dbHelper.getAllPairs()
+                val dbRemovedUris = dbHelper.pruneMissingMedia(
+                    existingAudioUris = authoritativeAudioUris,
+                    existingVideoUris = authoritativeVideoUris
+                )
+
+                val allRemovedUris = LinkedHashSet<String>(dbRemovedUris)
+                if (authoritativeAudioUris != null) {
+                    for (u in prevAudioUris) {
+                        if (u !in authoritativeAudioUris) allRemovedUris.add(u)
+                    }
+                }
+                if (authoritativeVideoUris != null) {
+                    for (u in prevVideoUris) {
+                        if (u !in authoritativeVideoUris) allRemovedUris.add(u)
+                    }
+                }
+
+                // Clear persisted Short resume state if that Short video was deleted from the device
+                val savedShortUri = prefs.getString(KEY_LAST_SHORT_URI, null)
+                if (!savedShortUri.isNullOrBlank()) {
+                    val savedShortGone = (authoritativeVideoUris != null && savedShortUri !in authoritativeVideoUris) ||
+                        savedShortUri in allRemovedUris
+                    if (savedShortGone) {
+                        prefs.edit()
+                            .remove(KEY_LAST_SHORT_URI)
+                            .putLong(KEY_LAST_SHORT_POS_MS, 0L)
+                            .apply()
+                        allRemovedUris.add(savedShortUri)
+                    }
+                }
+
+                // Evict all L1/L2 thumbnail caches (including paired audio->video fallback keys)
+                if (allRemovedUris.isNotEmpty()) {
+                    val extraFallbackKeys = ArrayList<String>()
+                    for (pair in pairsBeforePrune) {
+                        val videoGone = (authoritativeVideoUris != null && pair.videoUri !in authoritativeVideoUris) ||
+                            pair.videoUri in allRemovedUris
+                        if (videoGone) {
+                            extraFallbackKeys.add(
+                                FastThumbnailEngine.makeKey(
+                                    uriString = pair.audioUri,
+                                    albumId = null,
+                                    isVideo = false,
+                                    large = false,
+                                    fallbackUriString = pair.videoUri
+                                )
+                            )
+                            extraFallbackKeys.add(
+                                FastThumbnailEngine.makeKey(
+                                    uriString = pair.audioUri,
+                                    albumId = null,
+                                    isVideo = false,
+                                    large = true,
+                                    fallbackUriString = pair.videoUri
+                                )
+                            )
+                        }
+                    }
+                    FastThumbnailEngine.evictUris(appContext, allRemovedUris, extraFallbackKeys)
+                }
+
                 ScanBundle(
-                    audios = scanner.scanAudioFiles(),
-                    videos = scanner.scanVideoFiles(),
+                    audios = audioScan.items,
+                    audioAuthoritative = audioScan.authoritative,
+                    videos = videoScan.items,
+                    videoAuthoritative = videoScan.authoritative,
+                    authoritativeAudioUris = authoritativeAudioUris,
+                    authoritativeVideoUris = authoritativeVideoUris,
+                    removedUris = allRemovedUris,
+                    searchHistory = dbHelper.getSearchHistory(),
+                    favorites = dbHelper.getFavoriteKeys(),
+                    playHistory = dbHelper.getPlayHistory(),
                     labeled = dbHelper.getLabeledVideoUris(),
                     pairs = dbHelper.getAllPairs(),
                     hidden = dbHelper.getHiddenUris()
                 )
             }
-            rawAudioItems = scanResult.audios
-            rawVideoItems = scanResult.videos
+
+            if (scanResult.audioAuthoritative) {
+                rawAudioItems = scanResult.audios
+                hasAuthoritativeAudioScan = true
+            }
+            if (scanResult.videoAuthoritative) {
+                rawVideoItems = scanResult.videos
+                hasAuthoritativeVideoScan = true
+            }
+
+            _searchHistory.value = scanResult.searchHistory
+            _favoriteKeys.value = scanResult.favorites
+            _playHistory.value = scanResult.playHistory
             _labeledVideoUris.value = scanResult.labeled
             _pairs.value = scanResult.pairs
             _hiddenUris.value = scanResult.hidden
             recomputeLibrary()
+
+            _deviceMediaSnapshot.value = DeviceMediaSnapshot(
+                existingAudioUris = if (hasAuthoritativeAudioScan) {
+                    rawAudioItems.mapTo(HashSet()) { it.uriString }
+                } else {
+                    scanResult.authoritativeAudioUris
+                },
+                existingVideoUris = if (hasAuthoritativeVideoScan) {
+                    rawVideoItems.mapTo(HashSet()) { it.uriString }
+                } else {
+                    scanResult.authoritativeVideoUris
+                },
+                recentlyPurgedUris = scanResult.removedUris,
+                revision = _deviceMediaSnapshot.value.revision + 1L
+            )
         } finally {
-            _isScanning.value = false
+            if (showScanningIndicator) {
+                _isScanning.value = false
+            }
         }
+    }
+
+    /**
+     * Checks whether a media content URI still resolves to a readable file on device storage.
+     */
+    suspend fun isMediaUriAccessible(uriString: String): Boolean = withContext(Dispatchers.IO) {
+        if (uriString.isBlank()) return@withContext false
+        try {
+            appContext.contentResolver.openAssetFileDescriptor(Uri.parse(uriString), "r")?.use {
+                true
+            } ?: false
+        } catch (_: FileNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    /**
+     * Immediately erases every trace of a single deleted URI (e.g. discovered during playback error)
+     * from SQLite, SharedPreferences, thumbnail caches, and live repository flows.
+     */
+    suspend fun purgeDeletedMediaUri(uri: String) = refreshMutex.withLock {
+        if (uri.isBlank()) return@withLock
+        val snapshot = withContext(Dispatchers.IO) {
+            val oldPairs = dbHelper.getAllPairs()
+            dbHelper.purgeSingleMediaUri(uri)
+            if (prefs.getString(KEY_LAST_SHORT_URI, null) == uri) {
+                prefs.edit()
+                    .remove(KEY_LAST_SHORT_URI)
+                    .putLong(KEY_LAST_SHORT_POS_MS, 0L)
+                    .apply()
+            }
+            val extraKeys = oldPairs
+                .filter { it.videoUri == uri }
+                .flatMap { p ->
+                    listOf(
+                        FastThumbnailEngine.makeKey(p.audioUri, null, false, false, p.videoUri),
+                        FastThumbnailEngine.makeKey(p.audioUri, null, false, true, p.videoUri)
+                    )
+                }
+            FastThumbnailEngine.evictUris(appContext, listOf(uri), extraKeys)
+            PurgeReload(
+                favorites = dbHelper.getFavoriteKeys(),
+                playHistory = dbHelper.getPlayHistory(),
+                labeled = dbHelper.getLabeledVideoUris(),
+                pairs = dbHelper.getAllPairs(),
+                hidden = dbHelper.getHiddenUris()
+            )
+        }
+
+        rawAudioItems = rawAudioItems.filterNot { it.uriString == uri }
+        rawVideoItems = rawVideoItems.filterNot { it.uriString == uri }
+        _favoriteKeys.value = snapshot.favorites
+        _playHistory.value = snapshot.playHistory
+        _labeledVideoUris.value = snapshot.labeled
+        _pairs.value = snapshot.pairs
+        _hiddenUris.value = snapshot.hidden
+        recomputeLibrary()
+
+        _deviceMediaSnapshot.value = DeviceMediaSnapshot(
+            existingAudioUris = if (hasAuthoritativeAudioScan) {
+                rawAudioItems.mapTo(HashSet()) { it.uriString }
+            } else {
+                _deviceMediaSnapshot.value.existingAudioUris?.minus(uri)
+            },
+            existingVideoUris = if (hasAuthoritativeVideoScan) {
+                rawVideoItems.mapTo(HashSet()) { it.uriString }
+            } else {
+                _deviceMediaSnapshot.value.existingVideoUris?.minus(uri)
+            },
+            recentlyPurgedUris = setOf(uri),
+            revision = _deviceMediaSnapshot.value.revision + 1L
+        )
     }
 
     suspend fun loadSearchHistory() {
@@ -246,7 +467,23 @@ class LibraryRepository(context: Context) {
 
     private data class ScanBundle(
         val audios: List<AudioItem>,
+        val audioAuthoritative: Boolean,
         val videos: List<VideoItem>,
+        val videoAuthoritative: Boolean,
+        val authoritativeAudioUris: Set<String>?,
+        val authoritativeVideoUris: Set<String>?,
+        val removedUris: Set<String>,
+        val searchHistory: List<String>,
+        val favorites: Set<String>,
+        val playHistory: Map<String, Long>,
+        val labeled: Set<String>,
+        val pairs: List<MediaPair>,
+        val hidden: Set<String>
+    )
+
+    private data class PurgeReload(
+        val favorites: Set<String>,
+        val playHistory: Map<String, Long>,
         val labeled: Set<String>,
         val pairs: List<MediaPair>,
         val hidden: Set<String>
@@ -257,6 +494,7 @@ class LibraryRepository(context: Context) {
         private const val KEY_SHOW_ARTIST = "show_artist_name"
         private const val KEY_SHOW_VIDEO_THUMBS = "show_video_thumbnails"
         private const val KEY_PIP_ENABLED = "pip_enabled"
+        private const val KEY_AUTO_HIDE_PLAYER_UI = "auto_hide_player_ui"
         private const val KEY_LAST_SHORT_URI = "last_short_uri"
         private const val KEY_LAST_SHORT_POS_MS = "last_short_pos_ms"
         private const val KEY_SHORT_RANDOM = "short_random_enabled"

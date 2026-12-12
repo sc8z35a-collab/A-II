@@ -9,13 +9,13 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -25,7 +25,10 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.aii.player.data.model.LibraryTrack
+import com.aii.player.data.model.MediaQualityBadges
+import com.aii.player.data.model.MediaQualityClassifier
 import com.aii.player.data.model.PlaybackMode
+import com.aii.player.data.model.TrackKind
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,6 +121,9 @@ class PlaybackCoordinator(private val context: Context) {
     private val _videoAspectRatio = MutableStateFlow(16f / 9f)
     val videoAspectRatio: StateFlow<Float> = _videoAspectRatio.asStateFlow()
 
+    private val _qualityBadges = MutableStateFlow(MediaQualityBadges())
+    val qualityBadges: StateFlow<MediaQualityBadges> = _qualityBadges.asStateFlow()
+
     private val _videoSurfaceRebindNonce = MutableStateFlow(0)
     val videoSurfaceRebindNonce: StateFlow<Int> = _videoSurfaceRebindNonce.asStateFlow()
 
@@ -128,6 +134,9 @@ class PlaybackCoordinator(private val context: Context) {
     val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
 
     private var isAppInForeground: Boolean = true
+    private var audioBitrateProbeJob: Job? = null
+    private var lastQualityTrackUri: String? = null
+    var onMediaPlaybackError: ((failedUri: String) -> Unit)? = null
 
     private val activePlayer: Player?
         get() = controller?.takeIf { it.isConnected } ?: fallbackPlayer
@@ -162,6 +171,11 @@ class PlaybackCoordinator(private val context: Context) {
 
         override fun onPlayerError(error: PlaybackException) {
             Log.e(TAG, "Playback error (${error.errorCodeName}): ${error.message}", error)
+            val failedUri = activePlayer?.currentMediaItem?.localConfiguration?.uri?.toString()
+                ?: _currentTrack.value?.uriForMode(_currentMode.value)
+            if (!failedUri.isNullOrBlank()) {
+                onMediaPlaybackError?.invoke(failedUri)
+            }
             syncAnchorNow()
             updatePositionTickerState()
         }
@@ -181,7 +195,15 @@ class PlaybackCoordinator(private val context: Context) {
                 if (ratio in 0.25f..4.0f) {
                     _videoAspectRatio.value = ratio
                 }
+                val hiRes = MediaQualityClassifier.isHiResResolution(videoSize.width, videoSize.height)
+                if (_qualityBadges.value.isHiRes != hiRes) {
+                    _qualityBadges.value = _qualityBadges.value.copy(isHiRes = hiRes)
+                }
             }
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            evaluateQualityFromTracks(tracks)
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -204,6 +226,7 @@ class PlaybackCoordinator(private val context: Context) {
                 currentQueueIndex = matchedIndex
                 _currentTrack.value = matched
                 _currentMode.value = modeFromExtras
+                seedInitialQualityBadges(matched, modeFromExtras)
                 updateDiagnosticsMetadata(matched, modeFromExtras)
             } else {
                 suppressNextTransitionHistoryPush = false
@@ -220,6 +243,47 @@ class PlaybackCoordinator(private val context: Context) {
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             _shuffleEnabled.value = shuffleModeEnabled
             updateAdjacentTracks()
+        }
+    }
+
+    private fun seedInitialQualityBadges(track: LibraryTrack, mode: PlaybackMode) {
+        val uri = track.uriForMode(mode)
+        if (lastQualityTrackUri != uri) {
+            audioBitrateProbeJob?.cancel()
+            audioBitrateProbeJob = null
+            lastQualityTrackUri = uri
+            val v = track.videoItem
+            val initialHiRes = if (mode == PlaybackMode.VIDEO && v != null) {
+                MediaQualityClassifier.isHiResResolution(v.width, v.height)
+            } else {
+                false
+            }
+            _qualityBadges.value = MediaQualityBadges(isHiRes = initialHiRes, isHiAudio = false)
+        }
+    }
+
+    private fun evaluateQualityFromTracks(tracks: Tracks) {
+        val track = _currentTrack.value
+        val mode = _currentMode.value
+        val v = track?.videoItem
+        val fallbackW = if (mode == PlaybackMode.VIDEO && v != null) v.width else 0
+        val fallbackH = if (mode == PlaybackMode.VIDEO && v != null) v.height else 0
+        val inspection = MediaQualityClassifier.inspectTracks(tracks)
+        val badges = inspection.toBadges(fallbackWidth = fallbackW, fallbackHeight = fallbackH)
+        _qualityBadges.value = badges
+
+        if (!inspection.hasAudioBitrateInfo && track != null) {
+            val uri = track.uriForMode(mode)
+            audioBitrateProbeJob?.cancel()
+            audioBitrateProbeJob = scope.launch {
+                val probedBps = MediaQualityClassifier.probeAudioBitrateBps(context, uri)
+                if (_currentTrack.value?.uriForMode(_currentMode.value) == uri && probedBps > 0) {
+                    val hiAudio = MediaQualityClassifier.isHiAudioBitrate(probedBps)
+                    if (_qualityBadges.value.isHiAudio != hiAudio) {
+                        _qualityBadges.value = _qualityBadges.value.copy(isHiAudio = hiAudio)
+                    }
+                }
+            }
         }
     }
 
@@ -348,6 +412,7 @@ class PlaybackCoordinator(private val context: Context) {
 
         _currentTrack.value = targetTrack
         _currentMode.value = resolvedMode
+        seedInitialQualityBadges(targetTrack, resolvedMode)
         updateAdjacentTracks(explicitIndex = safeIndex)
         updateDiagnosticsMetadata(targetTrack, resolvedMode)
 
@@ -475,28 +540,17 @@ class PlaybackCoordinator(private val context: Context) {
             .setBufferDurationsMs(15_000, 30_000, 500, 1_000)
             .setBackBuffer(0, false)
             .build()
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
-
         val exo = ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, true)
+            .setAudioAttributes(LosslessRenderersFactory.LOSSLESS_AUDIO_ATTRIBUTES, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .build()
             .apply {
-                volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
-                playbackParameters = PlaybackParameters.DEFAULT
+                LosslessRenderersFactory.applyUnconstrainedLosslessParameters(this, unityVolume = true)
                 repeatMode = _repeatMode.value
                 shuffleModeEnabled = _shuffleEnabled.value
-                trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .clearVideoSizeConstraints()
-                    .setViewportSize(Int.MAX_VALUE, Int.MAX_VALUE, true)
-                    .setForceHighestSupportedBitrate(true)
-                    .build()
             }
 
         val analytics = AudioDiagnosticsMonitor.createAnalyticsListener(context)
@@ -629,31 +683,168 @@ class PlaybackCoordinator(private val context: Context) {
             }
         }
 
+        seedInitialQualityBadges(track, resolvedTarget)
+        if (!track.isPaired) {
+            runCatching { evaluateQualityFromTracks(p.currentTracks) }
+        }
         updateDiagnosticsMetadata(track, resolvedTarget)
         syncAnchorNow()
     }
 
     fun syncUpdatedTracks(updatedTracks: List<LibraryTrack>) {
-        if (updatedTracks.isEmpty()) return
+        syncMediaLibrary(
+            updatedTracks = updatedTracks,
+            existingAudioUris = null,
+            existingVideoUris = null,
+            purgedUris = emptySet()
+        )
+    }
+
+    /**
+     * Reconciles active queue, playback history stack, and currently playing track against the
+     * latest device media scan & link state:
+     * - Purges any deleted video/audio completely from activeQueue, playHistoryStack, and overrides
+     * - If a paired track's linked video was deleted while its audio still exists, immediately
+     *   reverts that track to AUDIO_ONLY (and switches active playback from VIDEO -> AUDIO)
+     * - If the currently playing media itself was deleted, stops & clears playback cleanly
+     */
+    fun syncMediaLibrary(
+        updatedTracks: List<LibraryTrack>,
+        existingAudioUris: Set<String>?,
+        existingVideoUris: Set<String>?,
+        purgedUris: Set<String> = emptySet()
+    ) {
         val byId = updatedTracks.associateBy { it.trackId }
         val byAudioUri = updatedTracks.mapNotNull { t -> t.audioItem?.uriString?.let { it to t } }.toMap()
         val byVideoUri = updatedTracks.mapNotNull { t -> t.videoItem?.uriString?.let { it to t } }.toMap()
 
-        activeQueue = activeQueue.map { old ->
-            byId[old.trackId]
-                ?: old.audioItem?.uriString?.let { byAudioUri[it] }
-                ?: old.videoItem?.uriString?.let { byVideoUri[it] }
-                ?: old
+        fun isAudioAlive(uri: String): Boolean {
+            if (uri in purgedUris) return false
+            return existingAudioUris == null || uri in existingAudioUris
         }
 
-        val current = _currentTrack.value ?: return
-        val refreshed = byId[current.trackId]
-            ?: current.audioItem?.uriString?.let { byAudioUri[it] }
-            ?: current.videoItem?.uriString?.let { byVideoUri[it] }
-        if (refreshed != null) {
-            _currentTrack.value = refreshed
-            if (!refreshed.hasVideo && _currentMode.value == PlaybackMode.VIDEO) {
-                _currentMode.value = PlaybackMode.AUDIO
+        fun isVideoAlive(uri: String): Boolean {
+            if (uri in purgedUris) return false
+            return existingVideoUris == null || uri in existingVideoUris
+        }
+
+        fun reconcileTrack(old: LibraryTrack): LibraryTrack? {
+            val audio = old.audioItem
+            val video = old.videoItem
+            val audioAlive = audio != null && isAudioAlive(audio.uriString)
+            val videoAlive = video != null && isVideoAlive(video.uriString)
+
+            if (!audioAlive && !videoAlive) return null
+
+            if (audio != null && audioAlive && video != null && !videoAlive) {
+                // Paired video was deleted -> force-unlink back to pure AUDIO_ONLY
+                return byAudioUri[audio.uriString]?.takeIf { !it.hasVideo || isVideoAlive(it.videoItem!!.uriString) }
+                    ?: LibraryTrack(
+                        trackId = "audio:${audio.uriString}",
+                        title = audio.title,
+                        subtitle = audio.artist.ifBlank { audio.album },
+                        kind = TrackKind.AUDIO_ONLY,
+                        audioItem = audio,
+                        videoItem = null,
+                        videoOffsetMs = 0L,
+                        durationMs = audio.durationMs,
+                        dateAddedSec = audio.dateAddedSec
+                    )
+            }
+
+            if (audio != null && !audioAlive && video != null && videoAlive) {
+                return byVideoUri[video.uriString]
+                    ?: LibraryTrack(
+                        trackId = "video:${video.uriString}",
+                        title = video.title,
+                        subtitle = video.artist,
+                        kind = TrackKind.VIDEO_LABELED,
+                        audioItem = null,
+                        videoItem = video,
+                        videoOffsetMs = 0L,
+                        durationMs = video.durationMs,
+                        dateAddedSec = video.dateAddedSec
+                    )
+            }
+
+            val candidate = byId[old.trackId]
+                ?: audio?.uriString?.let { byAudioUri[it] }
+                ?: video?.uriString?.let { byVideoUri[it] }
+                ?: old
+            val candAudioAlive = candidate.audioItem == null || isAudioAlive(candidate.audioItem.uriString)
+            val candVideoAlive = candidate.videoItem == null || isVideoAlive(candidate.videoItem.uriString)
+            return if (candAudioAlive && candVideoAlive) candidate else old
+        }
+
+        activeQueue = activeQueue.mapNotNull(::reconcileTrack)
+
+        // Purge deleted entries from playHistoryStack as well
+        if (playHistoryStack.isNotEmpty()) {
+            val reconciledHistory = ArrayList<PlaybackHistoryEntry>(playHistoryStack.size)
+            for (entry in playHistoryStack) {
+                val reconciledTrack = reconcileTrack(entry.track) ?: continue
+                val reconciledQueue = entry.queue.mapNotNull(::reconcileTrack)
+                if (reconciledQueue.isEmpty()) continue
+                val newIdx = reconciledQueue.indexOfFirst { it.trackId == reconciledTrack.trackId }
+                    .takeIf { it >= 0 } ?: continue
+                val newMode = resolveAllowedMode(reconciledTrack, entry.mode)
+                reconciledHistory.add(
+                    entry.copy(
+                        queue = reconciledQueue,
+                        index = newIdx,
+                        track = reconciledTrack,
+                        mode = newMode
+                    )
+                )
+            }
+            playHistoryStack.clear()
+            playHistoryStack.addAll(reconciledHistory)
+        }
+
+        if (purgedUris.isNotEmpty()) {
+            trackModeOverrides.keys.removeAll { key -> purgedUris.any { key.contains(it) } }
+        }
+
+        val current = _currentTrack.value
+        if (current != null) {
+            val refreshed = reconcileTrack(current)
+            if (refreshed == null) {
+                // Currently active track was deleted from device -> stop & clear completely
+                activePlayer?.let { p ->
+                    runCatching {
+                        p.stop()
+                        p.clearMediaItems()
+                    }
+                }
+                currentQueueIndex = -1
+                _currentTrack.value = null
+                _isPlaying.value = false
+                _playbackAnchor.value = PlaybackAnchor()
+                updatePositionTickerState()
+            } else {
+                val wasVideoMode = _currentMode.value == PlaybackMode.VIDEO
+                val lostVideo = wasVideoMode && !refreshed.hasVideo
+                _currentTrack.value = refreshed
+                currentQueueIndex = activeQueue.indexOfFirst { it.trackId == refreshed.trackId }
+                    .takeIf { it >= 0 } ?: currentQueueIndex.coerceIn(-1, activeQueue.lastIndex)
+
+                if (lostVideo) {
+                    _currentMode.value = PlaybackMode.AUDIO
+                    trackModeOverrides[refreshed.trackId] = PlaybackMode.AUDIO
+                    // If the player was streaming the deleted video URI, seamlessly re-bind to surviving audio URI
+                    val p = activePlayer
+                    if (p != null) {
+                        val pos = p.currentPosition.coerceAtLeast(0L)
+                        val shouldPlay = p.playWhenReady && p.playbackState != Player.STATE_ENDED
+                        val item = buildMediaItem(refreshed, PlaybackMode.AUDIO)
+                        suppressNextTransitionHistoryPush = true
+                        enforceLosslessParameters(p)
+                        p.setMediaItems(listOf(item), 0, pos)
+                        p.prepare()
+                        if (shouldPlay) p.play() else p.pause()
+                    }
+                    updateDiagnosticsMetadata(refreshed, PlaybackMode.AUDIO)
+                }
             }
         }
         updateAdjacentTracks()
@@ -888,6 +1079,10 @@ class PlaybackCoordinator(private val context: Context) {
     fun release() {
         fallbackConnectJob?.cancel()
         fallbackConnectJob = null
+        audioBitrateProbeJob?.cancel()
+        audioBitrateProbeJob = null
+        lastQualityTrackUri = null
+        _qualityBadges.value = MediaQualityBadges()
         pendingPlayRequest = null
         positionTickerJob?.cancel()
         positionTickerJob = null

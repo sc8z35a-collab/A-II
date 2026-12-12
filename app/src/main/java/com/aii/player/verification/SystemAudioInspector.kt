@@ -90,6 +90,67 @@ object SystemAudioInspector {
         }.getOrDefault(false)
     }
 
+    /**
+     * On Android 14+ (API 34+), requests MIXER_BEHAVIOR_BIT_PERFECT on any attached USB DAC
+     * matching the active track's sample rate & PCM encoding so AudioFlinger bypasses resampling.
+     */
+    fun tryConfigureUsbBitPerfect(
+        context: Context,
+        sampleRateHz: Int,
+        encoding: Int,
+        channelMask: Int
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        if (sampleRateHz <= 0) return false
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            val usbDevice = outputs.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+            } ?: return@runCatching false
+
+            val supported = audioManager.getSupportedMixerAttributes(usbDevice)
+            val bitPerfectAttrs = supported.filter {
+                it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+            }
+            if (bitPerfectAttrs.isEmpty()) return@runCatching false
+
+            val bestMatch = bitPerfectAttrs.firstOrNull { attr ->
+                val fmt = attr.format
+                fmt.sampleRate == sampleRateHz &&
+                    fmt.encoding == encoding &&
+                    (channelMask == 0 || fmt.channelMask == channelMask)
+            } ?: bitPerfectAttrs.firstOrNull { attr ->
+                attr.format.sampleRate == sampleRateHz && attr.format.encoding == encoding
+            } ?: bitPerfectAttrs
+                .filter { attr ->
+                    attr.format.sampleRate == sampleRateHz &&
+                        (channelMask == 0 || attr.format.channelMask == channelMask)
+                }
+                .maxByOrNull { encodingPrecisionRank(it.format.encoding) }
+                ?: bitPerfectAttrs
+                    .filter { attr -> attr.format.sampleRate == sampleRateHz }
+                    .maxByOrNull { encodingPrecisionRank(it.format.encoding) }
+                ?: return@runCatching false
+
+            val mediaAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            audioManager.setPreferredMixerAttributes(mediaAttrs, usbDevice, bestMatch)
+        }.getOrDefault(false)
+    }
+
+    private fun encodingPrecisionRank(encoding: Int): Int = when (encoding) {
+        android.media.AudioFormat.ENCODING_PCM_32BIT -> 4
+        android.media.AudioFormat.ENCODING_PCM_FLOAT -> 3
+        android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED -> 2
+        android.media.AudioFormat.ENCODING_PCM_16BIT -> 1
+        else -> 0
+    }
+
     private fun describeDeviceType(type: Int): String = when (type) {
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "内蔵スピーカー"
         AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth (A2DP)"

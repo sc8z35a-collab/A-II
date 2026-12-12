@@ -47,6 +47,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,16 +64,19 @@ import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextSecondary
 import com.aii.player.ui.theme.VideoRed
 
-private val RowShape = RoundedCornerShape(12.dp)
-private val GridTileShape = RoundedCornerShape(8.dp)
-private val BadgeShape = RoundedCornerShape(4.dp)
+private val RowShape = RoundedCornerShape(8.dp)
+private val GridTileShape = RoundedCornerShape(5.dp)
+private val BadgeShape = RoundedCornerShape(3.dp)
 private val ActiveRowColor = AccentCyan.copy(alpha = 0.14f)
 private val PairedBadgeBg = SongBlue.copy(alpha = 0.18f)
 private val VideoBadgeBg = VideoRed.copy(alpha = 0.18f)
+private val TightTextStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
 
 /**
  * Pure OLED black Song / Favorites library view:
  * - Default dense grid shows 36 items simultaneously on one screen (4 cols x 9 rows portrait / 9x4 landscape)
+ * - Ultra-tight spacing and compact title/artist text maximize thumbnail area
+ * - Displays total item count in small muted text at the very bottom of the list/grid
  * - Song titles in SongBlue, video titles in VideoRed, paired badge = "リンク済"
  * - Respects showArtistName and showVideoThumbnails across BOTH grid and list layouts
  */
@@ -166,23 +171,23 @@ fun LibraryScreen(
                 val isLandscape = maxWidth > maxHeight
                 val columns = if (isLandscape) 9 else 4
                 val rowsOnScreen = if (isLandscape) 4 else 9
-                val rowSpacing = 3.dp
+                val rowSpacing = 1.5.dp
                 val headerAllowance = if (headerContent != null) 38.dp else 0.dp
                 val usableHeight = (maxHeight - topContentPadding - bottomContentPadding - headerAllowance)
                     .coerceAtLeast(360.dp)
-                val tileHeight = ((usableHeight - rowSpacing * (rowsOnScreen - 1) - 4.dp) / rowsOnScreen)
-                    .coerceIn(58.dp, 92.dp)
+                val tileHeight = ((usableHeight - rowSpacing * (rowsOnScreen - 1) - 2.dp) / rowsOnScreen)
+                    .coerceIn(60.dp, 96.dp)
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = 4.dp,
-                        end = 4.dp,
-                        top = topContentPadding + 2.dp,
-                        bottom = bottomContentPadding + 10.dp
+                        start = 1.5.dp,
+                        end = 1.5.dp,
+                        top = topContentPadding + 1.dp,
+                        bottom = bottomContentPadding + 6.dp
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                     verticalArrangement = Arrangement.spacedBy(rowSpacing)
                 ) {
                     if (headerContent != null) {
@@ -206,18 +211,21 @@ fun LibraryScreen(
                             modifier = Modifier.animateItem()
                         )
                     }
+                    item(key = "library_count_footer", span = { GridItemSpan(maxLineSpan) }) {
+                        LibraryCountFooter(count = tracks.size)
+                    }
                 }
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 8.dp,
-                    end = 8.dp,
-                    top = topContentPadding + 2.dp,
-                    bottom = bottomContentPadding + 14.dp
+                    start = 4.dp,
+                    end = 4.dp,
+                    top = topContentPadding + 1.dp,
+                    bottom = bottomContentPadding + 8.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 if (headerContent != null) {
                     item(key = "list_header") { headerContent() }
@@ -237,8 +245,29 @@ fun LibraryScreen(
                         modifier = Modifier.animateItem()
                     )
                 }
+                item(key = "library_count_footer") {
+                    LibraryCountFooter(count = tracks.size)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun LibraryCountFooter(count: Int) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "${count}件",
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            style = TightTextStyle,
+            color = TextSecondary.copy(alpha = 0.72f)
+        )
     }
 }
 
@@ -278,7 +307,7 @@ private fun LibraryTrackRow(
                     onLongPress()
                 }
             )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showThumb) {
@@ -286,15 +315,15 @@ private fun LibraryTrackRow(
                 uriString = track.thumbnailUri,
                 albumId = track.thumbnailAlbumId,
                 isVideo = track.isVideoThumbnail,
-                size = 46.dp,
-                cornerRadius = 9.dp,
+                size = 54.dp,
+                cornerRadius = 6.dp,
                 fallbackUriString = if (!track.isVideoThumbnail && showVideoThumbnails) {
                     track.videoItem?.uriString
                 } else {
                     null
                 }
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -304,23 +333,25 @@ private fun LibraryTrackRow(
                         contentDescription = null,
                         tint = titleColor,
                         modifier = Modifier
-                            .size(14.dp)
-                            .padding(end = 4.dp)
+                            .size(12.dp)
+                            .padding(end = 3.dp)
                     )
                 }
                 Text(
                     text = track.title,
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 11.5.sp,
+                    lineHeight = 13.5.sp,
+                    style = TightTextStyle,
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(1.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 when (track.kind) {
                     TrackKind.PAIRED -> TrackBadge("リンク済", SongBlue, PairedBadgeBg)
@@ -329,7 +360,9 @@ private fun LibraryTrackRow(
                 }
                 Text(
                     text = metaText,
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 9.sp,
+                    lineHeight = 10.5.sp,
+                    style = TightTextStyle,
                     color = TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -371,7 +404,7 @@ private fun LibraryTrackGridTile(
                     onLongPress()
                 }
             )
-            .padding(horizontal = 3.dp, vertical = 2.dp),
+            .padding(start = 1.dp, end = 1.dp, top = 1.dp, bottom = 0.5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = if (showThumb) Arrangement.SpaceBetween else Arrangement.Center
     ) {
@@ -386,8 +419,8 @@ private fun LibraryTrackGridTile(
                     uriString = track.thumbnailUri,
                     albumId = track.thumbnailAlbumId,
                     isVideo = track.isVideoThumbnail,
-                    size = 56.dp,
-                    cornerRadius = 5.dp,
+                    size = 64.dp,
+                    cornerRadius = 4.dp,
                     fallbackUriString = if (!track.isVideoThumbnail && showVideoThumbnails) {
                         track.videoItem?.uriString
                     } else {
@@ -398,40 +431,47 @@ private fun LibraryTrackGridTile(
                 if (track.kind == TrackKind.PAIRED) {
                     Text(
                         text = "リンク済",
-                        fontSize = 7.sp,
-                        lineHeight = 8.sp,
+                        fontSize = 6.5.sp,
+                        lineHeight = 7.5.sp,
+                        style = TightTextStyle,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(2.dp)
+                            .padding(1.5.dp)
                             .clip(BadgeShape)
                             .background(AccentCyan.copy(alpha = 0.85f))
                             .padding(horizontal = 2.dp, vertical = 0.5.dp)
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(0.5.dp))
         }
         Text(
             text = track.title,
-            fontSize = 9.5.sp,
-            lineHeight = 11.sp,
+            fontSize = 7.5.sp,
+            lineHeight = 8.5.sp,
+            style = TightTextStyle,
             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
             color = titleColor,
             maxLines = if (showThumb) 1 else 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 1.dp)
         )
         if (showArtistLine) {
             Text(
                 text = track.subtitle,
-                fontSize = 7.5.sp,
-                lineHeight = 9.sp,
+                fontSize = 6.sp,
+                lineHeight = 7.sp,
+                style = TightTextStyle,
                 color = TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 1.dp)
             )
         }
     }
@@ -446,11 +486,13 @@ private fun TrackBadge(
     Text(
         text = label,
         color = textColor,
-        style = MaterialTheme.typography.labelSmall,
+        fontSize = 8.5.sp,
+        lineHeight = 10.sp,
+        style = TightTextStyle,
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier
             .clip(BadgeShape)
             .background(backgroundColor)
-            .padding(horizontal = 5.dp, vertical = 1.dp)
+            .padding(horizontal = 4.dp, vertical = 0.5.dp)
     )
 }

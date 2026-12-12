@@ -394,6 +394,180 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    /**
+     * Atomically purges every trace of media files that were deleted from the device:
+     * - Force-unlinks pairs in media_pairs when either the video or audio is gone
+     * - Deletes missing videos from labeled_videos
+     * - Deletes missing media from favorites (いいね), play_history, and hidden_items
+     *
+     * Pass null for a set if that media category was not authoritatively scanned (e.g. permission denied).
+     * Returns all purged URI strings so caches & in-memory state can evict them cleanly.
+     */
+    fun pruneMissingMedia(
+        existingAudioUris: Set<String>?,
+        existingVideoUris: Set<String>?
+    ): Set<String> {
+        if (existingAudioUris == null && existingVideoUris == null) return emptySet()
+
+        val removed = LinkedHashSet<String>()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            // 1. Force-unlink any audio<->video pair whose video or audio was deleted from device
+            val pairsToDelete = ArrayList<Pair<String, String>>()
+            db.query(
+                "media_pairs",
+                arrayOf("audio_uri", "video_uri"),
+                null,
+                null,
+                null,
+                null,
+                null
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val audioUri = cursor.getString(0)
+                    val videoUri = cursor.getString(1)
+                    val audioGone = existingAudioUris != null && audioUri !in existingAudioUris
+                    val videoGone = existingVideoUris != null && videoUri !in existingVideoUris
+                    if (audioGone || videoGone) {
+                        pairsToDelete.add(audioUri to videoUri)
+                        if (audioGone) removed.add(audioUri)
+                        if (videoGone) removed.add(videoUri)
+                    }
+                }
+            }
+            for ((audioUri, videoUri) in pairsToDelete) {
+                db.delete(
+                    "media_pairs",
+                    "audio_uri = ? AND video_uri = ?",
+                    arrayOf(audioUri, videoUri)
+                )
+            }
+
+            // 2. Purge missing videos from labeled_videos
+            if (existingVideoUris != null) {
+                val labeledToDelete = ArrayList<String>()
+                db.query(
+                    "labeled_videos",
+                    arrayOf("video_uri"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val videoUri = cursor.getString(0)
+                        if (videoUri !in existingVideoUris) {
+                            labeledToDelete.add(videoUri)
+                            removed.add(videoUri)
+                        }
+                    }
+                }
+                for (videoUri in labeledToDelete) {
+                    db.delete("labeled_videos", "video_uri = ?", arrayOf(videoUri))
+                }
+            }
+
+            // 3. Purge missing media from favorites (いいね), play_history, and hidden_items
+            pruneSingleKeyTable(
+                db = db,
+                table = "favorites",
+                column = "item_key",
+                existingAudioUris = existingAudioUris,
+                existingVideoUris = existingVideoUris,
+                removedOut = removed
+            )
+            pruneSingleKeyTable(
+                db = db,
+                table = "play_history",
+                column = "item_key",
+                existingAudioUris = existingAudioUris,
+                existingVideoUris = existingVideoUris,
+                removedOut = removed
+            )
+            pruneSingleKeyTable(
+                db = db,
+                table = "hidden_items",
+                column = "item_uri",
+                existingAudioUris = existingAudioUris,
+                existingVideoUris = existingVideoUris,
+                removedOut = removed
+            )
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return removed
+    }
+
+    /**
+     * Immediately purges a single URI from all persistent tables (e.g. if playback discovers
+     * a file disappeared from device storage before the next MediaStore scan).
+     */
+    fun purgeSingleMediaUri(uri: String) {
+        if (uri.isBlank()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("media_pairs", "audio_uri = ? OR video_uri = ?", arrayOf(uri, uri))
+            db.delete("labeled_videos", "video_uri = ?", arrayOf(uri))
+            db.delete("favorites", "item_key = ?", arrayOf(uri))
+            db.delete("play_history", "item_key = ?", arrayOf(uri))
+            db.delete("hidden_items", "item_uri = ?", arrayOf(uri))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun pruneSingleKeyTable(
+        db: SQLiteDatabase,
+        table: String,
+        column: String,
+        existingAudioUris: Set<String>?,
+        existingVideoUris: Set<String>?,
+        removedOut: MutableSet<String>
+    ) {
+        val toDelete = ArrayList<String>()
+        db.query(
+            table,
+            arrayOf(column),
+            null,
+            null,
+            null,
+            null,
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val key = cursor.getString(0)
+                if (isUriMissing(key, existingAudioUris, existingVideoUris)) {
+                    toDelete.add(key)
+                    removedOut.add(key)
+                }
+            }
+        }
+        for (key in toDelete) {
+            db.delete(table, "$column = ?", arrayOf(key))
+        }
+    }
+
+    private fun isUriMissing(
+        uri: String,
+        existingAudioUris: Set<String>?,
+        existingVideoUris: Set<String>?
+    ): Boolean {
+        if (existingAudioUris != null && uri in existingAudioUris) return false
+        if (existingVideoUris != null && uri in existingVideoUris) return false
+        val lower = uri.lowercase()
+        return when {
+            lower.contains("/video/") -> existingVideoUris != null
+            lower.contains("/audio/") -> existingAudioUris != null
+            else -> existingAudioUris != null && existingVideoUris != null
+        }
+    }
+
     companion object {
         private const val DATABASE_NAME = "aii_player_library.db"
         private const val DATABASE_VERSION = 5

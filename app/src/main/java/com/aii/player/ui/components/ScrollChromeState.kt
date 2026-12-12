@@ -24,11 +24,10 @@ import kotlinx.coroutines.launch
  * - Scrolling DOWN the list (consumed.y < 0, viewing lower items):
  *     smoothly hides the top bar (0f -> 1f) and reveals the bottom bar (-> 0f).
  * - Scrolling UP the list (consumed.y > 0, returning toward top):
- *     smoothly hides the bottom bar (0f -> 1f) and reveals the top bar (-> 0f).
+ *     effortlessly hides/minimizes the bottom tab bar (0f -> 1f) and reveals the top bar (-> 0f).
  *
- * Updates happen synchronously inside onPostScroll with zero relayout and zero recomposition
- * when read exclusively inside graphicsLayer {} lambdas, followed by a velocity-free smooth
- * spring settle when scrolling stops so bars never remain awkwardly half-clipped.
+ * Uses responsive directional sensitivity and velocity-aware snapping so even a light upward
+ * scroll cleanly minimizes the bottom tab bar without bouncing back.
  */
 @Stable
 class ScrollChromeState(
@@ -45,15 +44,17 @@ class ScrollChromeState(
     var bottomBarHidden: Float by mutableFloatStateOf(0f)
         private set
 
+    private var lastScrollDirectionY: Float = 0f
     private var settleJob: Job? = null
 
     /**
-     * Pure scroll delta accumulator (exposed for deterministic unit testing).
+     * Pure 1:1 scroll delta accumulator (exposed for deterministic unit testing).
      * Negative [consumedDeltaY] = scrolling down the list; positive = scrolling up.
      */
     fun onScrollConsumed(consumedDeltaY: Float) {
         if (abs(consumedDeltaY) < 0.01f) return
         settleJob?.cancel()
+        lastScrollDirectionY = consumedDeltaY
 
         val topDenom = topBarHeightPx.coerceAtLeast(1f)
         val bottomDenom = bottomBarHeightPx.coerceAtLeast(1f)
@@ -71,13 +72,37 @@ class ScrollChromeState(
         }
     }
 
-    fun settleSmoothly() {
-        val topTarget = if (topBarHidden >= 0.48f) 1f else 0f
-        val bottomTarget = if (bottomBarHidden >= 0.48f) 1f else 0f
+    /**
+     * Pure settle target calculation (topTarget, bottomTarget) exposed for deterministic unit testing.
+     * Lower threshold (0.20f) when hiding on upward scroll makes minimizing tabs effortless.
+     */
+    fun computeSettleTargets(flingVelocityY: Float = 0f): Pair<Float, Float> {
+        val scrollingUp = flingVelocityY > 120f || (abs(flingVelocityY) <= 120f && lastScrollDirectionY > 0f)
+        val scrollingDown = flingVelocityY < -120f || (abs(flingVelocityY) <= 120f && lastScrollDirectionY < 0f)
+
+        val topTarget = when {
+            scrollingDown && topBarHidden >= 0.25f -> 1f
+            scrollingUp && topBarHidden <= 0.78f -> 0f
+            else -> if (topBarHidden >= 0.45f) 1f else 0f
+        }
+        val bottomTarget = when {
+            scrollingUp && bottomBarHidden >= 0.20f -> 1f
+            scrollingDown && bottomBarHidden <= 0.78f -> 0f
+            else -> if (bottomBarHidden >= 0.42f) 1f else 0f
+        }
+        return topTarget to bottomTarget
+    }
+
+    /**
+     * Velocity- and direction-aware smooth snap when scrolling/flinging finishes.
+     */
+    fun settleSmoothly(flingVelocityY: Float = 0f) {
+        val (topTarget, bottomTarget) = computeSettleTargets(flingVelocityY)
         animateBarsTo(topTarget, bottomTarget)
     }
 
     fun revealAll() {
+        lastScrollDirectionY = 0f
         animateBarsTo(topTarget = 0f, bottomTarget = 0f)
     }
 
@@ -91,7 +116,7 @@ class ScrollChromeState(
         settleJob = scope.launch {
             val spec = spring<Float>(
                 dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = 380f
+                stiffness = 400f
             )
             launch {
                 animate(
@@ -120,12 +145,17 @@ class ScrollChromeState(
             available: Offset,
             source: NestedScrollSource
         ): Offset {
-            onScrollConsumed(consumed.y)
+            val dy = consumed.y
+            if (abs(dy) >= 0.01f) {
+                // Amplify upward-scroll minimization so even a gentle upward drag smoothly hides the tab bar
+                val boosted = if (dy > 0f) dy * 1.85f else dy * 1.25f
+                onScrollConsumed(boosted)
+            }
             return Offset.Zero
         }
 
         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-            settleSmoothly()
+            settleSmoothly(consumed.y)
             return Velocity.Zero
         }
     }

@@ -45,6 +45,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,17 +64,20 @@ import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextSecondary
 import com.aii.player.ui.theme.VideoRed
 
-private val VideoRowShape = RoundedCornerShape(12.dp)
-private val VideoGridShape = RoundedCornerShape(8.dp)
-private val VideoBadgeShape = RoundedCornerShape(4.dp)
+private val VideoRowShape = RoundedCornerShape(8.dp)
+private val VideoGridShape = RoundedCornerShape(5.dp)
+private val VideoBadgeShape = RoundedCornerShape(3.dp)
 private val AccentStripShape = RoundedCornerShape(999.dp)
 private val LabeledVideoRowColor = AccentCyan.copy(alpha = 0.10f)
+private val VideoTightTextStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
 
 /**
  * Pure OLED black Video library screen:
  * - When [groupShortsBelow] is true, displays horizontal/standard videos at the top
  *   and groups vertical Short videos cleanly underneath!
  * - Default dense grid shows 36 videos simultaneously on one screen (4 cols x 9 rows portrait / 9x4 landscape)
+ * - Ultra-tight spacing and compact title/artist text maximize thumbnail area
+ * - Displays total item count in small muted text at the very bottom of the list/grid
  * - Video titles in bright readable VideoRed, linked badge = "リンク済"
  * - Respects BOTH showArtistName (video artist / paired song artist) AND showVideoThumbnails
  */
@@ -180,23 +185,23 @@ fun VideosScreen(
                 val isLandscape = maxWidth > maxHeight
                 val columns = if (isLandscape) 9 else 4
                 val rowsOnScreen = if (isLandscape) 4 else 9
-                val rowSpacing = 3.dp
+                val rowSpacing = 1.5.dp
                 val headerAllowance = if (headerContent != null) 38.dp else 0.dp
                 val usableHeight = (maxHeight - topContentPadding - bottomContentPadding - headerAllowance)
                     .coerceAtLeast(360.dp)
-                val tileHeight = ((usableHeight - rowSpacing * (rowsOnScreen - 1) - 4.dp) / rowsOnScreen)
-                    .coerceIn(58.dp, 92.dp)
+                val tileHeight = ((usableHeight - rowSpacing * (rowsOnScreen - 1) - 2.dp) / rowsOnScreen)
+                    .coerceIn(60.dp, 96.dp)
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = 4.dp,
-                        end = 4.dp,
-                        top = topContentPadding + 2.dp,
-                        bottom = bottomContentPadding + 10.dp
+                        start = 1.5.dp,
+                        end = 1.5.dp,
+                        top = topContentPadding + 1.dp,
+                        bottom = bottomContentPadding + 6.dp
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                     verticalArrangement = Arrangement.spacedBy(rowSpacing)
                 ) {
                     if (headerContent != null) {
@@ -255,18 +260,21 @@ fun VideosScreen(
                             )
                         }
                     }
+                    item(key = "videos_count_footer", span = { GridItemSpan(maxLineSpan) }) {
+                        VideosCountFooter(count = videos.size)
+                    }
                 }
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 8.dp,
-                    end = 8.dp,
-                    top = topContentPadding + 2.dp,
-                    bottom = bottomContentPadding + 14.dp
+                    start = 4.dp,
+                    end = 4.dp,
+                    top = topContentPadding + 1.dp,
+                    bottom = bottomContentPadding + 8.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 if (headerContent != null) {
                     item(key = "list_header") { headerContent() }
@@ -324,8 +332,29 @@ fun VideosScreen(
                         )
                     }
                 }
+                item(key = "videos_count_footer") {
+                    VideosCountFooter(count = videos.size)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun VideosCountFooter(count: Int) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "${count}件",
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            style = VideoTightTextStyle,
+            color = TextSecondary.copy(alpha = 0.72f)
+        )
     }
 }
 
@@ -334,7 +363,7 @@ private fun ShortsSectionDivider() {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -345,7 +374,7 @@ private fun ShortsSectionDivider() {
         )
         Text(
             text = "SHORT",
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.Bold,
             color = VideoRed
         )
@@ -396,57 +425,63 @@ private fun VideoRow(
                     onLongPress()
                 }
             )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (isRegistered) {
             Box(
                 modifier = Modifier
-                    .width(3.dp)
-                    .height(30.dp)
+                    .width(2.5.dp)
+                    .height(32.dp)
                     .clip(AccentStripShape)
                     .background(if (isPaired) SongBlue else VideoRed)
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(5.dp))
         }
         if (showVideoThumbnails) {
             MediaThumbnail(
                 uriString = video.uriString,
                 isVideo = true,
-                size = 50.dp,
-                cornerRadius = 9.dp
+                size = 58.dp,
+                cornerRadius = 6.dp
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = video.title,
-                style = MaterialTheme.typography.bodyMedium,
+                fontSize = 11.5.sp,
+                lineHeight = 13.5.sp,
+                style = VideoTightTextStyle,
                 fontWeight = if (isRegistered) FontWeight.SemiBold else FontWeight.Medium,
                 color = VideoRed,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(1.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (isPaired) {
                     Text(
                         text = "リンク済",
                         color = SongBlue,
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 8.5.sp,
+                        lineHeight = 10.sp,
+                        style = VideoTightTextStyle,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .clip(VideoBadgeShape)
                             .background(SongBlue.copy(alpha = 0.18f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                            .padding(horizontal = 4.dp, vertical = 0.5.dp)
                     )
                 }
                 Text(
                     text = metaText,
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 9.sp,
+                    lineHeight = 10.5.sp,
+                    style = VideoTightTextStyle,
                     color = TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -454,7 +489,9 @@ private fun VideoRow(
                 if (pairedAudioTitle != null) {
                     Text(
                         text = pairedAudioTitle,
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 9.sp,
+                        lineHeight = 10.5.sp,
+                        style = VideoTightTextStyle,
                         color = SongBlue,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -496,7 +533,7 @@ private fun VideoGridTile(
                     onLongPress()
                 }
             )
-            .padding(horizontal = 3.dp, vertical = 2.dp),
+            .padding(start = 1.dp, end = 1.dp, top = 1.dp, bottom = 0.5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = if (showVideoThumbnails) Arrangement.SpaceBetween else Arrangement.Center
     ) {
@@ -510,47 +547,54 @@ private fun VideoGridTile(
                 MediaThumbnail(
                     uriString = video.uriString,
                     isVideo = true,
-                    size = 56.dp,
-                    cornerRadius = 5.dp,
+                    size = 64.dp,
+                    cornerRadius = 4.dp,
                     modifier = Modifier.fillMaxSize()
                 )
                 if (isPaired) {
                     Text(
                         text = "リンク済",
-                        fontSize = 7.sp,
-                        lineHeight = 8.sp,
+                        fontSize = 6.5.sp,
+                        lineHeight = 7.5.sp,
+                        style = VideoTightTextStyle,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(2.dp)
+                            .padding(1.5.dp)
                             .clip(VideoBadgeShape)
                             .background(AccentCyan.copy(alpha = 0.85f))
                             .padding(horizontal = 2.dp, vertical = 0.5.dp)
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(0.5.dp))
         }
         Text(
             text = video.title,
-            fontSize = 9.5.sp,
-            lineHeight = 11.sp,
+            fontSize = 7.5.sp,
+            lineHeight = 8.5.sp,
+            style = VideoTightTextStyle,
             fontWeight = FontWeight.Medium,
             color = VideoRed,
             maxLines = if (showVideoThumbnails) 1 else 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 1.dp)
         )
         if (showArtistLine) {
             Text(
                 text = artistName,
-                fontSize = 7.5.sp,
-                lineHeight = 9.sp,
+                fontSize = 6.sp,
+                lineHeight = 7.sp,
+                style = VideoTightTextStyle,
                 color = TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 1.dp)
             )
         }
     }

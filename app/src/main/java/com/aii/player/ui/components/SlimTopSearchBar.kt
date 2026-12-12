@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -36,23 +39,50 @@ import com.aii.player.ui.theme.BgDark
 import com.aii.player.ui.theme.SurfaceHairline
 import com.aii.player.ui.theme.TextPrimary
 import com.aii.player.ui.theme.TextSecondary
+import com.aii.player.ui.theme.VideoRed
 
 private val SlimSearchShape = RoundedCornerShape(999.dp)
 
 /**
  * Compact 34dp pure-OLED top bar:
- * [ Search trigger pill ]  [ 非表示 icon-only ]  [ 一覧 icon-only ]  [ 設定 icon-only ]
+ * [ 1/3-width Search pill ]  <space>  [ いいね icon ]  [ 非表示 icon ]  [ 一覧 icon ]  [ 設定 icon ]
  */
 @Composable
 fun SlimTopSearchBar(
+    isFavoritesSelected: Boolean,
+    hasFavorites: Boolean,
     isDenseGridMode: Boolean,
     hasHiddenItems: Boolean,
     onSearchClick: () -> Unit,
+    onToggleFavorites: () -> Unit,
     onOpenHiddenManager: () -> Unit,
     onToggleDenseGrid: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val favBg by animateColorAsState(
+        targetValue = when {
+            isFavoritesSelected -> VideoRed.copy(alpha = 0.22f)
+            hasFavorites -> VideoRed.copy(alpha = 0.12f)
+            else -> BgDark
+        },
+        animationSpec = tween(150),
+        label = "favBtnBg"
+    )
+    val favBorder by animateColorAsState(
+        targetValue = when {
+            isFavoritesSelected -> VideoRed
+            hasFavorites -> VideoRed.copy(alpha = 0.55f)
+            else -> SurfaceHairline
+        },
+        animationSpec = tween(150),
+        label = "favBtnBorder"
+    )
+    val favTint by animateColorAsState(
+        targetValue = if (isFavoritesSelected || hasFavorites) VideoRed else TextSecondary,
+        animationSpec = tween(150),
+        label = "favBtnTint"
+    )
     val gridBg by animateColorAsState(
         targetValue = if (isDenseGridMode) AccentCyan.copy(alpha = 0.20f) else BgDark,
         animationSpec = tween(160),
@@ -81,32 +111,60 @@ fun SlimTopSearchBar(
             .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .height(34.dp)
-                .clip(SlimSearchShape)
-                .background(BgDark)
-                .border(0.5.dp, SurfaceHairline, SlimSearchShape)
-                .clickable(onClick = onSearchClick)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Compact 1/3-width search trigger pill on the left
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                tint = AccentCyan,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(7.dp))
-            Text(
-                text = "検索",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth(0.38f)
+                    .widthIn(min = 82.dp)
+                    .height(34.dp)
+                    .clip(SlimSearchShape)
+                    .background(BgDark)
+                    .border(0.5.dp, SurfaceHairline, SlimSearchShape)
+                    .clickable(onClick = onSearchClick)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "検索",
+                    tint = AccentCyan,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = "検索",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1
+                )
+            }
         }
 
         Spacer(modifier = Modifier.width(6.dp))
+
+        // Favorites (いいね) icon button placed immediately to the left of the Hide icon
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(favBg)
+                .border(0.5.dp, favBorder, CircleShape)
+                .clickable(onClick = onToggleFavorites),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isFavoritesSelected || hasFavorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = "いいね",
+                tint = favTint,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(5.dp))
 
         // Icon-only Hide Manager button placed immediately left of the Grid button
         Box(

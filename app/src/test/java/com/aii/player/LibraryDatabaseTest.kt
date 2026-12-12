@@ -140,4 +140,67 @@ class LibraryDatabaseTest {
         db.unhideItems(listOf(songUri, video2Uri))
         assertEquals(setOf(video1Uri), db.getHiddenUris())
     }
+
+    @Test
+    fun pruneMissingMedia_forceUnlinksDeletedVideosAndPurgesFavoritesHiddenAndHistory() {
+        val audioAlive = "content://media/external/audio/media/1"
+        val audioDeleted = "content://media/external/audio/media/2"
+        val videoAlive = "content://media/external/video/media/10"
+        val videoDeleted = "content://media/external/video/media/20"
+        val videoDeleted2 = "content://media/external/video/media/30"
+
+        // Pair audioAlive <-> videoDeleted, and audioDeleted <-> videoAlive
+        db.upsertPair(audioAlive, videoDeleted)
+        db.upsertPair(audioDeleted, videoAlive)
+        db.setVideoLabeled(videoDeleted2, true)
+        db.setFavorite(audioAlive, true)
+        db.setFavorite(videoDeleted, true)
+        db.setFavorite(videoAlive, true)
+        db.hideItems(listOf(videoDeleted2, videoAlive))
+        db.recordPlayed(listOf(audioAlive, videoDeleted, videoAlive), playedAtMs = 50_000L)
+
+        // When scan is NOT authoritative (null), nothing may be pruned
+        val skipped = db.pruneMissingMedia(existingAudioUris = null, existingVideoUris = null)
+        assertTrue(skipped.isEmpty())
+        assertEquals(2, db.getAllPairs().size)
+
+        // Authoritative scan: only audioAlive and videoAlive still exist on device
+        val removed = db.pruneMissingMedia(
+            existingAudioUris = setOf(audioAlive),
+            existingVideoUris = setOf(videoAlive)
+        )
+
+        assertTrue(videoDeleted in removed)
+        assertTrue(videoDeleted2 in removed)
+        assertTrue(audioDeleted in removed)
+
+        // Both broken pairs must be force-unlinked
+        assertTrue("Broken pairs must be force-unlinked", db.getAllPairs().isEmpty())
+
+        // Deleted videos must vanish from labeled_videos, favorites, hidden_items, play_history
+        assertEquals(setOf(videoAlive), db.getLabeledVideoUris())
+        assertEquals(setOf(audioAlive, videoAlive), db.getFavoriteKeys())
+        assertEquals(setOf(videoAlive), db.getHiddenUris())
+        assertEquals(setOf(audioAlive, videoAlive), db.getPlayHistory().keys)
+    }
+
+    @Test
+    fun purgeSingleMediaUri_erasesAllReferencesToDeletedVideo() {
+        val audio = "content://media/external/audio/media/501"
+        val video = "content://media/external/video/media/601"
+
+        db.upsertPair(audio, video)
+        db.setFavorite(video, true)
+        db.setFavorite(audio, true)
+        db.hideItems(listOf(video))
+        db.recordPlayed(listOf(audio, video), playedAtMs = 77_000L)
+
+        db.purgeSingleMediaUri(video)
+
+        assertTrue(db.getAllPairs().isEmpty())
+        assertFalse(video in db.getLabeledVideoUris())
+        assertEquals(setOf(audio), db.getFavoriteKeys())
+        assertFalse(video in db.getHiddenUris())
+        assertEquals(setOf(audio), db.getPlayHistory().keys)
+    }
 }

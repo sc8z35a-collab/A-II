@@ -135,6 +135,47 @@ object FastThumbnailEngine {
         missingKeys.clear()
     }
 
+    /**
+     * Purges all L1 RAM, L2 WebP disk cache, and negative cache entries associated with
+     * deleted device media URIs (and any optional extra paired-fallback keys).
+     */
+    fun evictUris(
+        context: Context,
+        uris: Collection<String>,
+        extraKeys: Collection<String> = emptyList()
+    ) {
+        if (uris.isEmpty() && extraKeys.isEmpty()) return
+        val uriSet = uris.filterTo(HashSet()) { it.isNotBlank() }
+        val keysToDelete = LinkedHashSet<String>(extraKeys)
+
+        for (uri in uriSet) {
+            keysToDelete.add(makeKey(uri, albumId = null, isVideo = true, large = false))
+            keysToDelete.add(makeKey(uri, albumId = null, isVideo = true, large = true))
+            keysToDelete.add(makeKey(uri, albumId = null, isVideo = false, large = false))
+            keysToDelete.add(makeKey(uri, albumId = null, isVideo = false, large = true))
+        }
+
+        // Purge matching L1 memory cache entries (including any paired |fb:<videoUri> keys)
+        for (key in memoryCache.snapshot().keys) {
+            if (key in keysToDelete || uriSet.any { key.contains(it) }) {
+                memoryCache.remove(key)
+                keysToDelete.add(key)
+            }
+        }
+
+        // Purge matching negative cache entries
+        missingKeys.removeIf { key -> key in keysToDelete || uriSet.any { key.contains(it) } }
+
+        // Purge matching L2 WebP disk cache files
+        val appContext = context.applicationContext
+        for (key in keysToDelete) {
+            runCatching {
+                val file = diskCacheFile(appContext, key)
+                if (file.exists()) file.delete()
+            }
+        }
+    }
+
     suspend fun load(
         context: Context,
         key: String,
