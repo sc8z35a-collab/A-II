@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aii.player.data.model.AudioItem
 import com.aii.player.data.model.MediaPair
+import com.aii.player.data.model.ShortVideoClassifier
 import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.components.MediaThumbnail
 import com.aii.player.ui.theme.AccentCyan
@@ -60,18 +63,18 @@ import com.aii.player.ui.theme.TextSecondary
 import com.aii.player.ui.theme.VideoRed
 
 private val VideoRowShape = RoundedCornerShape(12.dp)
-private val VideoGridShape = RoundedCornerShape(10.dp)
-private val VideoBadgeShape = RoundedCornerShape(5.dp)
+private val VideoGridShape = RoundedCornerShape(8.dp)
+private val VideoBadgeShape = RoundedCornerShape(4.dp)
 private val AccentStripShape = RoundedCornerShape(999.dp)
 private val LabeledVideoRowColor = AccentCyan.copy(alpha = 0.10f)
 
 /**
  * Pure OLED black Video library screen:
- * - Video titles in bright readable VideoRed (never invisible black!)
- * - No link icon buttons on rows (long-press opens link or small unlink confirmation)
- * - Linked videos display "リンク済" badge + paired song title in SongBlue
- * - Respects showVideoThumbnails toggle
- * - Supports both standard list and 24-item portrait 4-column dense grid view ("一覧")
+ * - When [groupShortsBelow] is true, displays horizontal/standard videos at the top
+ *   and groups vertical Short videos cleanly underneath!
+ * - Default dense grid shows 36 videos simultaneously on one screen (4 cols x 9 rows portrait / 9x4 landscape)
+ * - Video titles in bright readable VideoRed, linked badge = "リンク済"
+ * - Respects BOTH showArtistName (video artist / paired song artist) AND showVideoThumbnails
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +86,7 @@ fun VideosScreen(
     isScanning: Boolean,
     hasPermission: Boolean,
     isDenseGridMode: Boolean,
+    showArtistName: Boolean,
     showVideoThumbnails: Boolean,
     topContentPadding: Dp,
     bottomContentPadding: Dp,
@@ -91,11 +95,19 @@ fun VideosScreen(
     onRequestPermission: () -> Unit,
     onPlayVideo: (VideoItem) -> Unit,
     onLongPressVideo: (VideoItem) -> Unit,
+    groupShortsBelow: Boolean = true,
     headerContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val audioByUri = remember(audios) { audios.associateBy { it.uriString } }
     val pairByVideoUri = remember(pairs) { pairs.associateBy { it.videoUri } }
+    val (topVideos, bottomShortVideos) = remember(videos, groupShortsBelow) {
+        if (groupShortsBelow) {
+            ShortVideoClassifier.partitionLandscapeFirst(videos)
+        } else {
+            videos to emptyList()
+        }
+    }
 
     if (!hasPermission) {
         Box(
@@ -163,40 +175,86 @@ fun VideosScreen(
                 }
             }
         } else if (isDenseGridMode) {
-            // 4 columns x ~6 rows = 24 videos visible at once in portrait
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 6.dp,
-                    end = 6.dp,
-                    top = topContentPadding + 2.dp,
-                    bottom = bottomContentPadding + 12.dp
-                ),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                if (headerContent != null) {
-                    item(key = "grid_header", span = { GridItemSpan(maxLineSpan) }) {
-                        headerContent()
+            // Exact 36-item viewport grid: 4 columns x 9 rows (portrait) / 9 columns x 4 rows (landscape)
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isLandscape = maxWidth > maxHeight
+                val columns = if (isLandscape) 9 else 4
+                val rowsOnScreen = if (isLandscape) 4 else 9
+                val rowSpacing = 3.dp
+                val headerAllowance = if (headerContent != null) 38.dp else 0.dp
+                val usableHeight = (maxHeight - topContentPadding - bottomContentPadding - headerAllowance)
+                    .coerceAtLeast(360.dp)
+                val tileHeight = ((usableHeight - rowSpacing * (rowsOnScreen - 1) - 4.dp) / rowsOnScreen)
+                    .coerceIn(58.dp, 92.dp)
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 4.dp,
+                        end = 4.dp,
+                        top = topContentPadding + 2.dp,
+                        bottom = bottomContentPadding + 10.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(rowSpacing)
+                ) {
+                    if (headerContent != null) {
+                        item(key = "grid_header", span = { GridItemSpan(maxLineSpan) }) {
+                            headerContent()
+                        }
                     }
-                }
-                gridItems(
-                    items = videos,
-                    key = { it.uriString },
-                    contentType = { "video_grid" }
-                ) { video ->
-                    val pair = pairByVideoUri[video.uriString]
-                    val isRegistered = (video.uriString in labeledVideoUris) || (pair != null)
-                    VideoGridTile(
-                        video = video,
-                        isPaired = pair != null,
-                        isRegistered = isRegistered,
-                        showVideoThumbnails = showVideoThumbnails,
-                        onPlay = { onPlayVideo(video) },
-                        onLongPress = { onLongPressVideo(video) },
-                        modifier = Modifier.animateItem()
-                    )
+                    gridItems(
+                        items = topVideos,
+                        key = { it.uriString },
+                        contentType = { "video_grid" }
+                    ) { video ->
+                        val pair = pairByVideoUri[video.uriString]
+                        val pairedAudio = pair?.let { audioByUri[it.audioUri] }
+                        val resolvedArtist = video.artist.ifBlank { pairedAudio?.artist.orEmpty() }
+                        val isRegistered = (video.uriString in labeledVideoUris) || (pair != null)
+                        VideoGridTile(
+                            video = video,
+                            artistName = resolvedArtist,
+                            isPaired = pair != null,
+                            isRegistered = isRegistered,
+                            tileHeight = tileHeight,
+                            showArtistName = showArtistName,
+                            showVideoThumbnails = showVideoThumbnails,
+                            onPlay = { onPlayVideo(video) },
+                            onLongPress = { onLongPressVideo(video) },
+                            modifier = Modifier.animateItem()
+                        )
+                    }
+                    if (bottomShortVideos.isNotEmpty()) {
+                        if (topVideos.isNotEmpty()) {
+                            item(key = "shorts_grid_divider", span = { GridItemSpan(maxLineSpan) }) {
+                                ShortsSectionDivider()
+                            }
+                        }
+                        gridItems(
+                            items = bottomShortVideos,
+                            key = { "short:${it.uriString}" },
+                            contentType = { "short_video_grid" }
+                        ) { video ->
+                            val pair = pairByVideoUri[video.uriString]
+                            val pairedAudio = pair?.let { audioByUri[it.audioUri] }
+                            val resolvedArtist = video.artist.ifBlank { pairedAudio?.artist.orEmpty() }
+                            val isRegistered = (video.uriString in labeledVideoUris) || (pair != null)
+                            VideoGridTile(
+                                video = video,
+                                artistName = resolvedArtist,
+                                isPaired = pair != null,
+                                isRegistered = isRegistered,
+                                tileHeight = tileHeight,
+                                showArtistName = showArtistName,
+                                showVideoThumbnails = showVideoThumbnails,
+                                onPlay = { onPlayVideo(video) },
+                                onLongPress = { onLongPressVideo(video) },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
+                    }
                 }
             }
         } else {
@@ -214,27 +272,88 @@ fun VideosScreen(
                     item(key = "list_header") { headerContent() }
                 }
                 items(
-                    items = videos,
+                    items = topVideos,
                     key = { it.uriString },
                     contentType = { "video_row" }
                 ) { video ->
                     val pair = pairByVideoUri[video.uriString]
-                    val pairedAudioTitle = pair?.let { audioByUri[it.audioUri]?.title }
+                    val pairedAudio = pair?.let { audioByUri[it.audioUri] }
+                    val resolvedArtist = video.artist.ifBlank { pairedAudio?.artist.orEmpty() }
                     val isRegistered = (video.uriString in labeledVideoUris) || (pair != null)
 
                     VideoRow(
                         video = video,
+                        artistName = resolvedArtist,
                         isPaired = pair != null,
                         isRegistered = isRegistered,
-                        pairedAudioTitle = pairedAudioTitle,
+                        pairedAudioTitle = pairedAudio?.title,
+                        showArtistName = showArtistName,
                         showVideoThumbnails = showVideoThumbnails,
                         onLongPress = { onLongPressVideo(video) },
                         onPlay = { onPlayVideo(video) },
                         modifier = Modifier.animateItem()
                     )
                 }
+                if (bottomShortVideos.isNotEmpty()) {
+                    if (topVideos.isNotEmpty()) {
+                        item(key = "shorts_list_divider") {
+                            ShortsSectionDivider()
+                        }
+                    }
+                    items(
+                        items = bottomShortVideos,
+                        key = { "short:${it.uriString}" },
+                        contentType = { "short_video_row" }
+                    ) { video ->
+                        val pair = pairByVideoUri[video.uriString]
+                        val pairedAudio = pair?.let { audioByUri[it.audioUri] }
+                        val resolvedArtist = video.artist.ifBlank { pairedAudio?.artist.orEmpty() }
+                        val isRegistered = (video.uriString in labeledVideoUris) || (pair != null)
+
+                        VideoRow(
+                            video = video,
+                            artistName = resolvedArtist,
+                            isPaired = pair != null,
+                            isRegistered = isRegistered,
+                            pairedAudioTitle = pairedAudio?.title,
+                            showArtistName = showArtistName,
+                            showVideoThumbnails = showVideoThumbnails,
+                            onLongPress = { onLongPressVideo(video) },
+                            onPlay = { onPlayVideo(video) },
+                            modifier = Modifier.animateItem()
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ShortsSectionDivider() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 0.5.dp,
+            color = SurfaceHairline
+        )
+        Text(
+            text = "SHORT",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = VideoRed
+        )
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 0.5.dp,
+            color = SurfaceHairline
+        )
     }
 }
 
@@ -242,9 +361,11 @@ fun VideosScreen(
 @Composable
 private fun VideoRow(
     video: VideoItem,
+    artistName: String,
     isPaired: Boolean,
     isRegistered: Boolean,
     pairedAudioTitle: String?,
+    showArtistName: Boolean,
     showVideoThumbnails: Boolean,
     onLongPress: () -> Unit,
     onPlay: () -> Unit,
@@ -256,6 +377,11 @@ private fun VideoRow(
         animationSpec = tween(durationMillis = 150),
         label = "videoRowBg"
     )
+    val metaText = if (showArtistName && artistName.isNotBlank()) {
+        "$artistName • ${video.durationText}"
+    } else {
+        video.durationText
+    }
 
     Row(
         modifier = modifier
@@ -319,7 +445,7 @@ private fun VideoRow(
                     )
                 }
                 Text(
-                    text = video.durationText,
+                    text = metaText,
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                     maxLines = 1,
@@ -343,17 +469,23 @@ private fun VideoRow(
 @Composable
 private fun VideoGridTile(
     video: VideoItem,
+    artistName: String,
     isPaired: Boolean,
     isRegistered: Boolean,
+    tileHeight: Dp,
+    showArtistName: Boolean,
     showVideoThumbnails: Boolean,
     onPlay: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val showArtistLine = showArtistName && artistName.isNotBlank()
+
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .height(tileHeight)
             .clip(VideoGridShape)
             .background(if (isRegistered) LabeledVideoRowColor else BgDark)
             .border(0.5.dp, if (isPaired) SongBlue.copy(alpha = 0.5f) else SurfaceHairline, VideoGridShape)
@@ -364,28 +496,29 @@ private fun VideoGridTile(
                     onLongPress()
                 }
             )
-            .padding(4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = 3.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = if (showVideoThumbnails) Arrangement.SpaceBetween else Arrangement.Center
     ) {
         if (showVideoThumbnails) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(74.dp),
+                    .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
                 MediaThumbnail(
                     uriString = video.uriString,
                     isVideo = true,
-                    size = 74.dp,
-                    cornerRadius = 7.dp,
+                    size = 56.dp,
+                    cornerRadius = 5.dp,
                     modifier = Modifier.fillMaxSize()
                 )
                 if (isPaired) {
                     Text(
                         text = "リンク済",
-                        fontSize = 8.sp,
-                        lineHeight = 9.sp,
+                        fontSize = 7.sp,
+                        lineHeight = 8.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         modifier = Modifier
@@ -393,23 +526,32 @@ private fun VideoGridTile(
                             .padding(2.dp)
                             .clip(VideoBadgeShape)
                             .background(AccentCyan.copy(alpha = 0.85f))
-                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                            .padding(horizontal = 2.dp, vertical = 0.5.dp)
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(2.dp))
         }
         Text(
             text = video.title,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            fontSize = 9.5.sp,
+            lineHeight = 11.sp,
             fontWeight = FontWeight.Medium,
             color = VideoRed,
-            maxLines = 2,
+            maxLines = if (showVideoThumbnails) 1 else 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(25.dp)
+            modifier = Modifier.fillMaxWidth()
         )
+        if (showArtistLine) {
+            Text(
+                text = artistName,
+                fontSize = 7.5.sp,
+                lineHeight = 9.sp,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }

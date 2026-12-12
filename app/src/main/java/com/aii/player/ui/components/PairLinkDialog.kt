@@ -40,7 +40,6 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +57,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -86,7 +88,7 @@ private enum class LinkPickerTab {
 }
 
 private val CompactSlotShape = RoundedCornerShape(10.dp)
-private val CompactSearchShape = RoundedCornerShape(999.dp)
+private val CompactChipShape = RoundedCornerShape(999.dp)
 private val CompactRowShape = RoundedCornerShape(10.dp)
 private val SheetTopShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
 private val SmallDialogShape = RoundedCornerShape(16.dp)
@@ -175,10 +177,11 @@ fun UnlinkConfirmDialog(
 
 /**
  * Compact minimal OLED-black Audio <-> Video link sheet overlay:
- * - No "リンク" header title, no offset controls
- * - Pressing Back once after picking a song/video before saving clears that selection instead of closing
+ * - NO separate search bar or search button: tap the 曲 slot directly to search songs,
+ *   or tap the 動画 slot directly to search videos inline!
+ * - Pressing Back once clears active search or unsaved selection before closing
  * - Highlights search hits in vivid red via buildHighlightedText
- * - Song text in SongBlue, Video text in VideoRed
+ * - Respects showArtistName for both songs and videos
  */
 @Composable
 fun PairLinkDialog(
@@ -207,10 +210,15 @@ fun PairLinkDialog(
             }
         )
     }
+    // Inline search activates directly inside the tapped slot (曲 or 動画)
+    var searchingSlot by remember { mutableStateOf<LinkPickerTab?>(null) }
 
-    // Pressing Back once after selecting a song (or unsaved video) clears selection before dismissing
     BackHandler(enabled = true) {
         when {
+            searchingSlot != null -> {
+                filterText = ""
+                searchingSlot = null
+            }
             selectedAudioUri != null && (initialAudio == null || selectedAudioUri != initialAudio.uriString) -> {
                 selectedAudioUri = null
                 activePicker = LinkPickerTab.AUDIO
@@ -243,7 +251,8 @@ fun PairLinkDialog(
                 .filter {
                     filterText.isBlank() ||
                         it.title.contains(filterText, ignoreCase = true) ||
-                        it.displayName.contains(filterText, ignoreCase = true)
+                        it.displayName.contains(filterText, ignoreCase = true) ||
+                        it.artist.contains(filterText, ignoreCase = true)
                 }
                 .map { LinkCandidate(it, 0, false, 0L) }
         }
@@ -287,7 +296,7 @@ fun PairLinkDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.58f)
+                .fillMaxHeight(0.56f)
                 .clip(SheetTopShape)
                 .background(BgDark)
                 .border(0.75.dp, SurfaceHairline, SheetTopShape)
@@ -311,23 +320,33 @@ fun PairLinkDialog(
                 )
             }
 
-            // Compact side-by-side pair slots (no title text) + compact favorite icon
+            // Direct tap-to-search side-by-side slots (NO separate search bar or search button!)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                CompactSlotPill(
+                InlineSearchableSlotPill(
                     title = selectedAudio?.title,
                     uriString = selectedAudio?.uriString,
                     albumId = selectedAudio?.albumId,
                     isVideo = false,
                     showThumb = true,
                     isActivePicker = activePicker == LinkPickerTab.AUDIO,
+                    isInlineSearching = searchingSlot == LinkPickerTab.AUDIO,
+                    query = if (searchingSlot == LinkPickerTab.AUDIO) filterText else "",
+                    onQueryChange = { filterText = it },
+                    onClearSearch = {
+                        filterText = ""
+                        searchingSlot = null
+                    },
                     accent = SongBlue,
                     onClick = {
+                        if (activePicker != LinkPickerTab.AUDIO) {
+                            filterText = ""
+                        }
                         activePicker = LinkPickerTab.AUDIO
-                        filterText = ""
+                        searchingSlot = LinkPickerTab.AUDIO
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -351,17 +370,27 @@ fun PairLinkDialog(
                     )
                 }
 
-                CompactSlotPill(
+                InlineSearchableSlotPill(
                     title = selectedVideo?.title,
                     uriString = selectedVideo?.uriString,
                     albumId = null,
                     isVideo = true,
                     showThumb = showVideoThumbnails,
                     isActivePicker = activePicker == LinkPickerTab.VIDEO,
+                    isInlineSearching = searchingSlot == LinkPickerTab.VIDEO,
+                    query = if (searchingSlot == LinkPickerTab.VIDEO) filterText else "",
+                    onQueryChange = { filterText = it },
+                    onClearSearch = {
+                        filterText = ""
+                        searchingSlot = null
+                    },
                     accent = VideoRed,
                     onClick = {
+                        if (activePicker != LinkPickerTab.VIDEO) {
+                            filterText = ""
+                        }
                         activePicker = LinkPickerTab.VIDEO
-                        filterText = ""
+                        searchingSlot = LinkPickerTab.VIDEO
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -387,98 +416,7 @@ fun PairLinkDialog(
 
             Spacer(modifier = Modifier.height(7.dp))
 
-            // Slim search row + optional compact standalone video-as-song toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(32.dp)
-                        .clip(CompactSearchShape)
-                        .background(SurfaceDark)
-                        .border(0.5.dp, SurfaceHairline, CompactSearchShape)
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = if (activePicker == LinkPickerTab.VIDEO) VideoRed else SongBlue,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (filterText.isEmpty()) {
-                            Text(
-                                text = if (activePicker == LinkPickerTab.VIDEO) "動画" else "曲",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
-                            )
-                        }
-                        BasicTextField(
-                            value = filterText,
-                            onValueChange = { filterText = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
-                            cursorBrush = SolidColor(AccentCyan),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (filterText.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .clickable { filterText = "" },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = null,
-                                tint = TextSecondary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (initialVideo != null && onToggleVideoSongLabel != null) {
-                    Surface(
-                        color = if (isVideoLabeledAsSong) AccentCyan.copy(alpha = 0.20f) else SurfaceDark,
-                        shape = CompactSearchShape,
-                        border = BorderStroke(0.5.dp, if (isVideoLabeledAsSong) AccentCyan else SurfaceHairline),
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(CompactSearchShape)
-                            .clickable {
-                                onToggleVideoSongLabel(initialVideo.uriString, !isVideoLabeledAsSong)
-                                onDismiss()
-                            }
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (isVideoLabeledAsSong) "曲解除" else "曲に追加",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isVideoLabeledAsSong) SongBlue else TextPrimary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Compact candidate list with RED keyword highlight
+            // Compact candidate list with vivid RED keyword highlight
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -493,16 +431,25 @@ fun PairLinkDialog(
                         contentType = { "video_cand" }
                     ) { cand ->
                         val video = cand.item
+                        val meta = if (showArtistName && video.artist.isNotBlank()) {
+                            "${video.artist} • ${video.durationText}"
+                        } else {
+                            video.durationText
+                        }
                         CompactCandidateRow(
                             title = video.title,
-                            subtitle = video.durationText,
+                            subtitle = meta,
                             highlightQuery = filterText,
                             uriString = video.uriString,
                             albumId = null,
                             isVideo = true,
                             showThumb = showVideoThumbnails,
                             isSelected = video.uriString == selectedVideoUri,
-                            onClick = { selectedVideoUri = video.uriString },
+                            onClick = {
+                                selectedVideoUri = video.uriString
+                                filterText = ""
+                                searchingSlot = null
+                            },
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -527,61 +474,110 @@ fun PairLinkDialog(
                             isVideo = false,
                             showThumb = true,
                             isSelected = audio.uriString == selectedAudioUri,
-                            onClick = { selectedAudioUri = audio.uriString },
+                            onClick = {
+                                selectedAudioUri = audio.uriString
+                                filterText = ""
+                                searchingSlot = null
+                            },
                             modifier = Modifier.animateItem()
                         )
                     }
                 }
             }
 
-            // Slim save button
-            Button(
-                enabled = bothSelected,
-                onClick = {
-                    val aUri = selectedAudioUri
-                    val vUri = selectedVideoUri
-                    if (aUri != null && vUri != null) {
-                        onConfirm(aUri, vUri)
-                        onDismiss()
-                    }
-                },
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentCyan,
-                    contentColor = Color.White,
-                    disabledContainerColor = SurfaceHairline,
-                    disabledContentColor = TextSecondary
-                ),
-                contentPadding = PaddingValues(vertical = 0.dp),
+            // Bottom action row: Save + optional standalone video-as-song label toggle
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 7.dp)
-                    .height(36.dp)
+                    .padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "保存",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                if (initialVideo != null && onToggleVideoSongLabel != null) {
+                    Surface(
+                        color = if (isVideoLabeledAsSong) AccentCyan.copy(alpha = 0.20f) else SurfaceDark,
+                        shape = CompactChipShape,
+                        border = BorderStroke(0.5.dp, if (isVideoLabeledAsSong) AccentCyan else SurfaceHairline),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(CompactChipShape)
+                            .clickable {
+                                onToggleVideoSongLabel(initialVideo.uriString, !isVideoLabeledAsSong)
+                                onDismiss()
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isVideoLabeledAsSong) "曲解除" else "曲に追加",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isVideoLabeledAsSong) SongBlue else TextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    enabled = bothSelected,
+                    onClick = {
+                        val aUri = selectedAudioUri
+                        val vUri = selectedVideoUri
+                        if (aUri != null && vUri != null) {
+                            onConfirm(aUri, vUri)
+                            onDismiss()
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentCyan,
+                        contentColor = Color.White,
+                        disabledContainerColor = SurfaceHairline,
+                        disabledContentColor = TextSecondary
+                    ),
+                    contentPadding = PaddingValues(vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                ) {
+                    Text(
+                        text = "保存",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CompactSlotPill(
+private fun InlineSearchableSlotPill(
     title: String?,
     uriString: String?,
     albumId: Long?,
     isVideo: Boolean,
     showThumb: Boolean,
     isActivePicker: Boolean,
+    isInlineSearching: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClearSearch: () -> Unit,
     accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(isInlineSearching) {
+        if (isInlineSearching) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
     val borderColor by animateColorAsState(
-        targetValue = if (isActivePicker) accent else SurfaceHairline,
+        targetValue = if (isInlineSearching || isActivePicker) accent else SurfaceHairline,
         animationSpec = tween(160),
         label = "slotBorder"
     )
@@ -591,41 +587,90 @@ private fun CompactSlotPill(
             .clip(CompactSlotShape)
             .clickable(onClick = onClick),
         shape = CompactSlotShape,
-        color = if (isActivePicker) accent.copy(alpha = 0.12f) else SurfaceDark,
-        border = BorderStroke(0.75.dp, borderColor)
+        color = if (isInlineSearching || isActivePicker) accent.copy(alpha = 0.14f) else SurfaceDark,
+        border = BorderStroke(if (isInlineSearching) 1.dp else 0.75.dp, borderColor)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (uriString != null && showThumb) {
-                MediaThumbnail(
-                    uriString = uriString,
-                    albumId = albumId,
-                    isVideo = isVideo,
-                    size = 26.dp,
-                    cornerRadius = 5.dp
-                )
-            } else {
+            if (isInlineSearching) {
                 Icon(
                     imageVector = if (isVideo) Icons.Rounded.Movie else Icons.Rounded.MusicNote,
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(15.dp)
                 )
+                Spacer(modifier = Modifier.width(5.dp))
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = if (isVideo) "動画" else "曲",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onClearSearch),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            } else {
+                if (uriString != null && showThumb) {
+                    MediaThumbnail(
+                        uriString = uriString,
+                        albumId = albumId,
+                        isVideo = isVideo,
+                        size = 26.dp,
+                        cornerRadius = 5.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isVideo) Icons.Rounded.Movie else Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = title ?: if (isVideo) "動画" else "曲",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (title != null) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (title != null) accent else TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
             }
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = title ?: if (isVideo) "動画" else "曲",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (title != null) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (title != null) accent else TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }

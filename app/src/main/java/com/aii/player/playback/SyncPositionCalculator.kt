@@ -1,19 +1,16 @@
 package com.aii.player.playback
 
+import kotlin.math.abs
+
 /**
- * Pure position-conversion logic for instantaneous Audio <-> Video switching
- * with per-pair intro offset compensation.
- *
- * Sign convention:
- *   videoPositionMs = audioPositionMs + videoOffsetMs
- *
- * Example:
- *   If a Music Video has a 5,000 ms cinematic intro before the song starts,
- *   set videoOffsetMs = +5000L.
- *   - Switching from Audio at 10,000 ms -> Video seeks to 15,000 ms.
- *   - Switching from Video at 15,000 ms -> Audio seeks to 10,000 ms.
+ * Pure position-conversion and closed-loop drift calibration logic for
+ * zero-rewind, zero-gap Audio <-> Video switching.
  */
 object SyncPositionCalculator {
+
+    const val MAX_ACCEPTABLE_HANDOFF_DRIFT_MS = 12L
+    const val MIN_HANDOFF_LEAD_MS = 0L
+    const val MAX_HANDOFF_LEAD_MS = 1_200L
 
     fun audioToVideoPositionMs(
         audioPositionMs: Long,
@@ -32,6 +29,22 @@ object SyncPositionCalculator {
         val raw = videoPositionMs.coerceAtLeast(0L) - videoOffsetMs
         return clampToDuration(raw, audioDurationMs)
     }
+
+    /**
+     * Updates the warm-seek lead compensation from live hardware clock drift:
+     *   driftMs = activePlayerPosMs - standbyPlayerPosMs
+     *
+     * - driftMs > 0: standby landed BEHIND active (would sound like a backward rewind) -> add +driftMs to lead.
+     * - driftMs < 0: standby landed AHEAD of active -> reduce lead by driftMs.
+     */
+    fun nextCalibrationLeadMs(previousLeadMs: Long, driftMs: Long): Long {
+        return (previousLeadMs + driftMs).coerceIn(MIN_HANDOFF_LEAD_MS, MAX_HANDOFF_LEAD_MS)
+    }
+
+    fun isDriftWithinTolerance(
+        driftMs: Long,
+        toleranceMs: Long = MAX_ACCEPTABLE_HANDOFF_DRIFT_MS
+    ): Boolean = abs(driftMs) <= toleranceMs
 
     private fun clampToDuration(positionMs: Long, durationMs: Long): Long {
         val nonNegative = positionMs.coerceAtLeast(0L)

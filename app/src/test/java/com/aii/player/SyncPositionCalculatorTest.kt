@@ -56,4 +56,28 @@ class SyncPositionCalculatorTest {
             )
         )
     }
+
+    @Test
+    fun closedLoopDriftCalibration_convergesBothBehindAndAheadToZeroDrift() {
+        // Standby landed 150ms BEHIND active (+150ms drift) after 130ms lead -> next lead must be 280ms
+        val correctedBehind = SyncPositionCalculator.nextCalibrationLeadMs(
+            previousLeadMs = 130L,
+            driftMs = 150L
+        )
+        assertEquals(280L, correctedBehind)
+
+        // Standby landed 45ms AHEAD of active (-45ms drift) after 280ms lead -> next lead must be 235ms
+        val correctedAhead = SyncPositionCalculator.nextCalibrationLeadMs(
+            previousLeadMs = 280L,
+            driftMs = -45L
+        )
+        assertEquals(235L, correctedAhead)
+
+        // Tolerance checks
+        org.junit.Assert.assertTrue(SyncPositionCalculator.isDriftWithinTolerance(0L))
+        org.junit.Assert.assertTrue(SyncPositionCalculator.isDriftWithinTolerance(-10L))
+        org.junit.Assert.assertTrue(SyncPositionCalculator.isDriftWithinTolerance(12L))
+        org.junit.Assert.assertFalse(SyncPositionCalculator.isDriftWithinTolerance(150L))
+        org.junit.Assert.assertFalse(SyncPositionCalculator.isDriftWithinTolerance(-30L))
+    }
 }

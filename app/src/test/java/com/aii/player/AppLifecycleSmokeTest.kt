@@ -185,4 +185,96 @@ class AppLifecycleSmokeTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
     }
+
+    @Test
+    fun navigationAndPlaybackHistory_previousReturnsLastPlayedAndNextAdvancesQueue() {
+        val app = ApplicationProvider.getApplicationContext<AiiApplication>()
+        val serviceController = Robolectric.buildService(PlaybackService::class.java).create()
+        try {
+            val binder = serviceController.get().onBind(Intent(MediaSessionService.SERVICE_INTERFACE))
+            Shadows.shadowOf(app).setComponentNameAndServiceForBindService(
+                ComponentName(app, PlaybackService::class.java),
+                binder!!
+            )
+
+            val vm = MainViewModel(app)
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (vm.player.value == null && System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(25)
+            }
+
+            // Default dense grid ("一覧") is ON and unified 3-tab bottom bar toggles Songs <-> Videos
+            assertTrue("36-item grid view must be default", vm.isDenseGridMode.value)
+            assertEquals(com.aii.player.ui.MainTab.MEDIA, vm.selectedTab.value)
+            assertEquals(com.aii.player.ui.MediaLibraryMode.SONGS, vm.mediaLibraryMode.value)
+            vm.selectTab(com.aii.player.ui.MainTab.MEDIA)
+            assertEquals(com.aii.player.ui.MediaLibraryMode.VIDEOS, vm.mediaLibraryMode.value)
+            vm.selectTab(com.aii.player.ui.MainTab.MEDIA)
+            assertEquals(com.aii.player.ui.MediaLibraryMode.SONGS, vm.mediaLibraryMode.value)
+
+            val queue = (1..5).map { idx ->
+                val v = com.aii.player.data.model.VideoItem(
+                    id = idx.toLong(),
+                    uriString = "content://media/external/video/media/$idx",
+                    title = "Video $idx",
+                    displayName = "video_$idx.mp4",
+                    durationMs = 120_000L,
+                    mimeType = "video/mp4",
+                    sizeBytes = 5_000_000L,
+                    dateAddedSec = 1_700_000_000L + idx,
+                    width = 1920,
+                    height = 1080,
+                    relativePath = "Movies/",
+                    artist = "Creator $idx"
+                )
+                LibraryTrack(
+                    trackId = "video:${v.uriString}",
+                    title = v.title,
+                    subtitle = v.artist,
+                    kind = TrackKind.VIDEO_LABELED,
+                    audioItem = null,
+                    videoItem = v,
+                    videoOffsetMs = 0L,
+                    durationMs = v.durationMs,
+                    dateAddedSec = v.dateAddedSec
+                )
+            }
+
+            // Play Video 2, then jump to Video 5 -> Previous must return to Video 2 (previously played!)
+            vm.playFromList(queue, 1, PlaybackMode.VIDEO)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("video:content://media/external/video/media/2", vm.currentTrack.value?.trackId)
+
+            vm.playFromList(queue, 4, PlaybackMode.VIDEO)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("video:content://media/external/video/media/5", vm.currentTrack.value?.trackId)
+            assertEquals(
+                "Previous carousel preview must point to previously played Video 2",
+                "video:content://media/external/video/media/2",
+                vm.previousTrack.value?.trackId
+            )
+
+            vm.coordinator.skipPrevious()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(
+                "skipPrevious must return to previously played Video 2",
+                "video:content://media/external/video/media/2",
+                vm.currentTrack.value?.trackId
+            )
+
+            // From Video 2, skipNext must advance to next video in queue (Video 3)
+            vm.coordinator.skipNext()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(
+                "skipNext must advance to Video 3",
+                "video:content://media/external/video/media/3",
+                vm.currentTrack.value?.trackId
+            )
+        } finally {
+            app.playbackCoordinator.release()
+            serviceController.destroy()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
 }

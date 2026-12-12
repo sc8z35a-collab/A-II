@@ -120,12 +120,14 @@ class MediaStoreScanner(private val context: Context) {
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.TITLE,
             MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.ARTIST,
             MediaStore.Video.Media.DURATION,
             MediaStore.Video.Media.MIME_TYPE,
             MediaStore.Video.Media.SIZE,
             MediaStore.Video.Media.DATE_ADDED,
             MediaStore.Video.Media.WIDTH,
             MediaStore.Video.Media.HEIGHT,
+            MediaStore.Video.Media.ORIENTATION,
             MediaStore.Video.Media.RELATIVE_PATH
         )
 
@@ -144,12 +146,14 @@ class MediaStoreScanner(private val context: Context) {
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
                 val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                val artistCol = cursor.getColumnIndex(MediaStore.Video.Media.ARTIST)
                 val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
                 val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
                 val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
                 val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+                val orientationCol = cursor.getColumnIndex(MediaStore.Video.Media.ORIENTATION)
                 val pathCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.RELATIVE_PATH)
 
                 while (cursor.moveToNext()) {
@@ -160,6 +164,17 @@ class MediaStoreScanner(private val context: Context) {
                         .orEmpty()
                         .ifBlank { displayName.substringBeforeLast('.') }
                         .ifBlank { "無題の動画 #$id" }
+                    val rawArtist = if (artistCol >= 0) cursor.getString(artistCol).orEmpty() else ""
+                    val artist = if (rawArtist == "<unknown>") "" else rawArtist.trim()
+                    val rawWidth = cursor.getInt(widthCol)
+                    val rawHeight = cursor.getInt(heightCol)
+                    val orientation = if (orientationCol >= 0) cursor.getInt(orientationCol) else 0
+                    val (effectiveWidth, effectiveHeight) =
+                        com.aii.player.data.model.ShortVideoClassifier.effectiveDimensions(
+                            rawWidth = rawWidth,
+                            rawHeight = rawHeight,
+                            orientationDegrees = orientation
+                        )
 
                     items += VideoItem(
                         id = id,
@@ -170,9 +185,10 @@ class MediaStoreScanner(private val context: Context) {
                         mimeType = cursor.getString(mimeCol).orEmpty(),
                         sizeBytes = cursor.getLong(sizeCol),
                         dateAddedSec = cursor.getLong(dateCol),
-                        width = cursor.getInt(widthCol),
-                        height = cursor.getInt(heightCol),
-                        relativePath = cursor.getString(pathCol).orEmpty()
+                        width = effectiveWidth,
+                        height = effectiveHeight,
+                        relativePath = cursor.getString(pathCol).orEmpty(),
+                        artist = artist
                     )
                 }
             }

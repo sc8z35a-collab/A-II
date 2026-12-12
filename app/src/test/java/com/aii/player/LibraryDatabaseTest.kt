@@ -126,4 +126,18 @@ class LibraryDatabaseTest {
         assertEquals(25_000L, updated[songKey])
         assertEquals(10_000L, updated[videoKey])
     }
+
+    @Test
+    fun hiddenItems_bulkHideAndUnhidePersistsCorrectly() {
+        val songUri = "content://media/external/audio/media/301"
+        val video1Uri = "content://media/external/video/media/401"
+        val video2Uri = "content://media/external/video/media/402"
+        assertTrue(db.getHiddenUris().isEmpty())
+
+        db.hideItems(listOf(songUri, video1Uri, video2Uri))
+        assertEquals(setOf(songUri, video1Uri, video2Uri), db.getHiddenUris())
+
+        db.unhideItems(listOf(songUri, video2Uri))
+        assertEquals(setOf(video1Uri), db.getHiddenUris())
+    }
 }

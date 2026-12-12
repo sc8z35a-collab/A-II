@@ -1037,86 +1037,43 @@ private fun SlidingModeToggle(
     isPaired: Boolean,
     onSelectMode: (PlaybackMode) -> Unit
 ) {
-    val segmentWidth = 78.dp
-    val indicatorOffset by animateDpAsState(
-        targetValue = if (currentMode == PlaybackMode.AUDIO) 0.dp else segmentWidth,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
-        label = "toggleIndicatorOffset"
-    )
-    val indicatorColor by animateColorAsState(
-        targetValue = if (currentMode == PlaybackMode.AUDIO) AccentCyan else VideoRed,
+    val isVideo = currentMode == PlaybackMode.VIDEO
+    val activeColor by animateColorAsState(
+        targetValue = if (isVideo) VideoRed else SongBlue,
         animationSpec = tween(durationMillis = 180),
-        label = "toggleIndicatorColor"
+        label = "toggleAccentColor"
     )
+    val nextMode = if (isVideo) PlaybackMode.AUDIO else PlaybackMode.VIDEO
 
-    Box(
+    Row(
         modifier = Modifier
-            .width(segmentWidth * 2 + 6.dp)
             .height(34.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(BgDark.copy(alpha = 0.85f))
-            .border(0.75.dp, SurfaceHairline, RoundedCornerShape(22.dp))
-            .padding(3.dp)
+            .background(activeColor.copy(alpha = 0.22f))
+            .border(0.75.dp, activeColor.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
+            .clickable { onSelectMode(nextMode) }
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(indicatorOffset.roundToPx(), 0) }
-                .width(segmentWidth)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(19.dp))
-                .background(indicatorColor)
+        Icon(
+            imageVector = if (isVideo) Icons.Rounded.Movie else Icons.Rounded.MusicNote,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(16.dp)
         )
-
-        Row(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .width(segmentWidth)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(19.dp))
-                    .clickable { onSelectMode(PlaybackMode.AUDIO) },
-                contentAlignment = Alignment.Center
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = if (currentMode == PlaybackMode.AUDIO) Color.White else SongBlue,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (isPaired) "曲" else "音声",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (currentMode == PlaybackMode.AUDIO) FontWeight.Bold else FontWeight.Medium,
-                        color = if (currentMode == PlaybackMode.AUDIO) Color.White else SongBlue
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .width(segmentWidth)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(19.dp))
-                    .clickable { onSelectMode(PlaybackMode.VIDEO) },
-                contentAlignment = Alignment.Center
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Movie,
-                        contentDescription = null,
-                        tint = if (currentMode == PlaybackMode.VIDEO) Color.White else VideoRed,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "動画",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (currentMode == PlaybackMode.VIDEO) FontWeight.Bold else FontWeight.Medium,
-                        color = if (currentMode == PlaybackMode.VIDEO) Color.White else VideoRed
-                    )
-                }
-            }
-        }
+        Text(
+            text = if (isVideo) "動画" else if (isPaired) "曲" else "音声",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White
+        )
+        Icon(
+            imageVector = Icons.Rounded.SwapHoriz,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.82f),
+            modifier = Modifier.size(14.dp)
+        )
     }
 }
 
