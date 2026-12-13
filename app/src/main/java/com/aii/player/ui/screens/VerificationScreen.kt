@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -181,6 +182,7 @@ fun VerificationScreen(
 
 @Composable
 private fun LiveAudioDiagnosticsCard(signalPath: AudioSignalPathState) {
+    val locale = LocalConfiguration.current.locales[0]
     val passthroughColor = when {
         !signalPath.hasComparableFormats -> TextSecondary
         signalPath.isStrictPassthroughValid -> VerifiedGreen
@@ -250,8 +252,8 @@ private fun LiveAudioDiagnosticsCard(signalPath: AudioSignalPathState) {
             }
         )
         DiagnosticRow(
-            "DSP / Gain / Speed",
-            "DSP=${if (signalPath.audioProcessorCount >= 0) signalPath.audioProcessorCount else "-"} / Gain=${String.format("%.2f", signalPath.playerVolumeGain)} / ${String.format("%.2fx", signalPath.playbackSpeed)}"
+            "追加DSP / Gain / Speed",
+            "追加DSP=${if (signalPath.audioProcessorCount >= 0) signalPath.audioProcessorCount else "-"} / Gain=${String.format(locale, "%.2f", signalPath.playerVolumeGain)} / ${String.format(locale, "%.2fx", signalPath.playbackSpeed)}"
         )
         DiagnosticRow(
             "出力先 (${signalPath.routingSourceLabel})",
@@ -280,6 +282,7 @@ private fun ManualPipelineVerificationCard(
     onRun: () -> Unit,
     onCopyReport: (String) -> Unit
 ) {
+    val locale = LocalConfiguration.current.locales[0]
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -290,7 +293,7 @@ private fun ManualPipelineVerificationCard(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "実DefaultAudioSinkパイプライン検証",
+            text = "アプリ内のPCM出力検証",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             color = TextPrimary
@@ -362,12 +365,12 @@ private fun ManualPipelineVerificationCard(
             )
             DiagnosticRow(
                 "実測パラメータ",
-                "DSP=${report.audioProcessorCount} / Gain=${String.format("%.4f", report.playerGain)} / Speed=${String.format("%.2fx", report.playbackSpeed)}"
+                "追加DSP=${report.audioProcessorCount} / Gain=${String.format(locale, "%.4f", report.playerGain)} / Speed=${String.format(locale, "%.2fx", report.playbackSpeed)}"
             )
             for (r in report.results) {
                 DiagnosticRow(
                     r.testLabel,
-                    "${if (r.isBitExact) "PASS" else "FAIL"} • ${String.format("%.4f%%", r.bitMatchPercent)} • Err=${r.maxAbsErrorLsb}LSB • ${r.formattedNullResidual()}",
+                    "${if (r.isBitExact) "PASS" else "FAIL"} • ${String.format(locale, "%.4f%%", r.bitMatchPercent)} • Err=${r.maxAbsErrorLsb}LSB • ${r.formattedNullResidual()}",
                     valueColor = if (r.isBitExact) VerifiedGreen else VideoRed
                 )
             }

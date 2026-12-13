@@ -32,7 +32,9 @@ data class UsbBitPerfectResult(
  */
 object SystemAudioInspector {
 
-    fun inspect(context: Context): SystemAudioOutputInfo = runCatching {
+    fun inspect(
+        context: Context, sampleRateHz: Int = 0, encoding: Int = 0, channelMask: Int = 0
+    ): SystemAudioOutputInfo = runCatching {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return@runCatching SystemAudioOutputInfo("取得不可", "不明", "不明", 0, 0, null, null)
 
@@ -46,14 +48,16 @@ object SystemAudioInspector {
         val mediaAttrs = buildPlatformMediaAttributes()
         val (activeDevice, routingSourceLabel) = resolveActiveMediaOutput(audioManager, mediaAttrs)
 
-        val deviceTypeLabel = activeDevice?.let { describeDeviceType(it.type) } ?: "内蔵スピーカー"
+        val deviceTypeLabel = activeDevice?.let { describeDeviceType(it.type) } ?: "不明"
         val deviceName = activeDevice?.productName?.toString()?.takeIf { it.isNotBlank() }
             ?: deviceTypeLabel
 
-        val usbDevice = activeDevice?.takeIf { isUsbAudioDevice(it.type) }
+        val usbDevice = activeDevice?.takeIf { isUsbAudioDevice(it.type) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }
 
         val usbBitPerfectSupported = checkUsbBitPerfectSupport(audioManager, usbDevice)
-        val usbBitPerfectActive = checkUsbBitPerfectActive(audioManager, mediaAttrs, usbDevice)
+        val usbBitPerfectActive = checkUsbBitPerfectActive(
+            audioManager, mediaAttrs, usbDevice, sampleRateHz, encoding, channelMask
+        )
 
         SystemAudioOutputInfo(
             deviceName = deviceName,
@@ -65,7 +69,7 @@ object SystemAudioInspector {
             usbBitPerfectActive = usbBitPerfectActive
         )
     }.getOrElse {
-        SystemAudioOutputInfo("内蔵スピーカー", "内蔵スピーカー", "フォールバック", 0, 0, null, null)
+        SystemAudioOutputInfo("取得不可", "不明", "不明", 0, 0, null, null)
     }
 
     private fun resolveActiveMediaOutput(
@@ -78,8 +82,10 @@ object SystemAudioInspector {
                 audioManager.getAudioDevicesForAttributes(mediaAttrs)
             }.getOrNull()
             if (!routed.isNullOrEmpty()) {
-                return routed.first() to "OS実ルーティング"
+                val active = routed.singleOrNull() ?: return null to "複数の出力先"
+                return active to "OS実ルーティング"
             }
+            return null to "ルート取得不可"
         }
 
         // API 29-32 fallback: pick from connected output devices by standard media priority
@@ -95,8 +101,9 @@ object SystemAudioInspector {
             AudioDeviceInfo.TYPE_USB_DEVICE,
             AudioDeviceInfo.TYPE_WIRED_HEADSET,
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_BLE_HEADSET,
-            AudioDeviceInfo.TYPE_BLE_SPEAKER,
+            *if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                intArrayOf(AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER)
+            } else intArrayOf(),
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
             AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
         )
@@ -137,15 +144,23 @@ object SystemAudioInspector {
     private fun checkUsbBitPerfectActive(
         audioManager: AudioManager,
         mediaAttrs: AudioAttributes,
-        usbDevice: AudioDeviceInfo?
+        usbDevice: AudioDeviceInfo?,
+        sampleRateHz: Int,
+        encoding: Int,
+        channelMask: Int
     ): Boolean? {
         if (usbDevice == null) return null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         return runCatching {
             val preferred = audioManager.getPreferredMixerAttributes(mediaAttrs, usbDevice)
-            preferred?.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+            preferred != null && preferred.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+                matchesOutput(preferred.format, sampleRateHz, encoding, channelMask)
         }.getOrDefault(false)
     }
+
+    private fun matchesOutput(format: android.media.AudioFormat, rate: Int, encoding: Int, mask: Int): Boolean =
+        rate > 0 && encoding > 0 && mask != 0 &&
+            format.sampleRate == rate && format.encoding == encoding && format.channelMask == mask
 
     /**
      * On Android 14+ (API 34+), requests MIXER_BEHAVIOR_BIT_PERFECT on any attached USB DAC
@@ -197,10 +212,7 @@ object SystemAudioInspector {
             }
 
             val bestMatch = bitPerfectAttrs.firstOrNull { attr ->
-                val fmt = attr.format
-                fmt.sampleRate == sampleRateHz &&
-                    fmt.encoding == encoding &&
-                    (channelMask == 0 || fmt.channelMask == channelMask)
+                matchesOutput(attr.format, sampleRateHz, encoding, channelMask)
             }
                 ?: return@runCatching UsbBitPerfectResult(
                     usbConnected = true,

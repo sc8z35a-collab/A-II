@@ -1,6 +1,7 @@
 package com.aii.player.data.model
 
 import androidx.compose.runtime.Immutable
+import java.util.Locale
 
 @Immutable
 data class AudioSignalPathState(
@@ -77,7 +78,7 @@ data class PcmComparisonMetrics(
         if (nullResidualDbFs.isInfinite() && nullResidualDbFs < 0) {
             "−∞ dBFS"
         } else {
-            String.format("%.2f dBFS", nullResidualDbFs)
+            String.format(Locale.ROOT, "%.2f dBFS", nullResidualDbFs)
         }
 }
 
@@ -104,15 +105,16 @@ data class PipelineVerificationReport(
 
     val negativeControlDetectedAlteration: Boolean
         get() = !negativeControlResult.isBitExact &&
+            negativeControlResult.totalSamples - negativeControlResult.matchingSamples == 1L &&
             negativeControlResult.maxAbsErrorLsb == 1 &&
             !negativeControlResult.sha256Matched
 
     fun toPlainTextReport(): String = buildString {
         appendLine("A-II Player | $deviceManufacturer $deviceModel | Android $androidRelease (API $sdkInt)")
         appendLine("Path=$verifiedPipelinePath")
-        appendLine("DSP=$audioProcessorCount Gain=${String.format("%.4f", playerGain)} Speed=${String.format("%.2fx", playbackSpeed)}")
+        appendLine("AppDSP=$audioProcessorCount Gain=${String.format(Locale.ROOT, "%.4f", playerGain)} Speed=${String.format(Locale.ROOT, "%.2fx", playbackSpeed)}")
         for (r in results) {
-            appendLine("${r.testLabel}: ${if (r.isBitExact) "PASS" else "FAIL"} | BitMatch=${String.format("%.6f%%", r.bitMatchPercent)} | MaxErr=${r.maxAbsErrorLsb}LSB | Null=${r.formattedNullResidual()} | r=${String.format("%.9f", r.pearsonCorrelation)} | SHA256=${if (r.sha256Matched) "MATCH" else "DIFF"}")
+            appendLine("${r.testLabel}: ${if (r.isBitExact) "PASS" else "FAIL"} | BitMatch=${String.format(Locale.ROOT, "%.6f%%", r.bitMatchPercent)} | MaxErr=${r.maxAbsErrorLsb}LSB | Null=${r.formattedNullResidual()} | r=${String.format(Locale.ROOT, "%.9f", r.pearsonCorrelation)} | SHA256=${if (r.sha256Matched) "MATCH" else "DIFF"}")
         }
         appendLine("${negativeControlResult.testLabel}: ${if (negativeControlDetectedAlteration) "PASS" else "FAIL"} | MaxErr=${negativeControlResult.maxAbsErrorLsb}LSB | Null=${negativeControlResult.formattedNullResidual()}")
     }

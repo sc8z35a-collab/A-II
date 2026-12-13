@@ -20,7 +20,6 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
@@ -86,7 +85,7 @@ class PlaybackCoordinator(private val context: Context) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var fallbackPlayer: ExoPlayer? = null
-    private var fallbackAnalyticsListener: AnalyticsListener? = null
+    private var fallbackMeasurements: AudioDiagnosticsMonitor.PlayerMeasurements? = null
     private var switchGeneration = 0L
     private var pendingPlayRequest: PendingPlayRequest? = null
     private var fallbackConnectJob: Job? = null
@@ -563,10 +562,8 @@ class PlaybackCoordinator(private val context: Context) {
                 shuffleModeEnabled = _shuffleEnabled.value
             }
 
-        val analytics = AudioDiagnosticsMonitor.createAnalyticsListener(context)
-        fallbackAnalyticsListener = analytics
+        fallbackMeasurements = AudioDiagnosticsMonitor.PlayerMeasurements(context, exo).also { it.activate() }
         exo.addListener(playerListener)
-        exo.addAnalyticsListener(analytics)
         fallbackPlayer = exo
         return exo
     }
@@ -609,8 +606,8 @@ class PlaybackCoordinator(private val context: Context) {
         val fb = fallbackPlayer ?: return
         fallbackPlayer = null
         fb.removeListener(playerListener)
-        fallbackAnalyticsListener?.let { fb.removeAnalyticsListener(it) }
-        fallbackAnalyticsListener = null
+        fallbackMeasurements?.release()
+        fallbackMeasurements = null
         runCatching {
             fb.stop()
             fb.release()

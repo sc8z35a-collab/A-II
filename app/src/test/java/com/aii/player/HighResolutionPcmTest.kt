@@ -2,6 +2,13 @@ package com.aii.player
 
 import android.content.Context
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.audio.AudioOutputProvider
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
+import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
+import com.aii.player.playback.LosslessRenderersFactory
 import androidx.test.core.app.ApplicationProvider
 import com.aii.player.verification.PipelineVerifier
 import com.aii.player.verification.WavGenerator
@@ -59,6 +66,36 @@ class HighResolutionPcmTest {
         assertEquals(0,output.remaining())
         assertEquals("$bits-bit, $count comparisons, worst error $maxDelta LSB", 0, mismatched)
     }
+    @Test fun unsupportedNativePcm32UsesFloatConversion() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        var rejected = false
+        var selected = C.ENCODING_INVALID
+        val provider = object : ForwardingAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(ctx).build()) {
+            override fun getFormatSupport(config: AudioOutputProvider.FormatConfig): AudioOutputProvider.FormatSupport {
+                if (config.format.pcmEncoding == C.ENCODING_PCM_32BIT) {
+                    rejected = true
+                    return AudioOutputProvider.FormatSupport.UNSUPPORTED
+                }
+                return super.getFormatSupport(config)
+            }
+
+            override fun getOutputConfig(config: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig {
+                return super.getOutputConfig(config).also { selected = it.encoding }
+            }
+        }
+        val sink = LosslessRenderersFactory(ctx, provider, reportToDiagnostics = false)
+            .buildAudioSink(ctx, enableFloatOutput = true, enableAudioTrackPlaybackParams = false)
+        try {
+            val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_RAW)
+                .setPcmEncoding(C.ENCODING_PCM_32BIT).setChannelCount(2).setSampleRate(96000).build()
+            sink.configure(AudioSink.AudioSinkConfig.Builder(format).build())
+            assertTrue(rejected)
+            assertEquals(C.ENCODING_PCM_FLOAT, selected)
+        } finally {
+            sink.release()
+        }
+    }
+
     @Test fun pcm16() = verify(16)
     @Test fun pcm24() = verify(24)
     @Test fun pcm32() = verify(32)

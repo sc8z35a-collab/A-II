@@ -30,7 +30,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -180,7 +179,8 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var activeWrapper: SurfaceTrackingForwardingPlayer? = null
     private var activePlayer: ExoPlayer? = null
-    private var activeAnalyticsListener: AnalyticsListener? = null
+    private var activeMeasurements: AudioDiagnosticsMonitor.PlayerMeasurements? = null
+    private var standbyMeasurements: AudioDiagnosticsMonitor.PlayerMeasurements? = null
 
     private var standbyPlayer: ExoPlayer? = null
     private var pendingSwapRunnable: Runnable? = null
@@ -224,9 +224,11 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val currentPlayer = activePlayer ?: return
+            // A new seek or playlist can supersede an error before it reaches this listener.
+            if (currentPlayer.playerError !== error) return
             Log.e(TAG, "Active player error (${error.errorCodeName})", error)
             cancelPendingStandby()
-            val currentPlayer = activePlayer ?: return
             consecutivePlaybackErrors++
             // Bound retries even when repeat-all is enabled and the whole list is unreadable.
             if (currentPlayer.playWhenReady && consecutivePlaybackErrors < currentPlayer.mediaItemCount &&
@@ -342,16 +344,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun attachActiveListeners(player: ExoPlayer) {
-        val analytics = AudioDiagnosticsMonitor.createAnalyticsListener(this)
-        activeAnalyticsListener = analytics
+        val measurements = standbyMeasurements ?: AudioDiagnosticsMonitor.PlayerMeasurements(this, player)
+        standbyMeasurements = null
+        activeMeasurements = measurements
+        measurements.activate()
         player.addListener(errorRecoveryListener)
-        player.addAnalyticsListener(analytics)
     }
 
     private fun detachActiveListeners(player: ExoPlayer) {
         player.removeListener(errorRecoveryListener)
-        activeAnalyticsListener?.let { player.removeAnalyticsListener(it) }
-        activeAnalyticsListener = null
+        activeMeasurements?.release()
+        activeMeasurements = null
     }
 
     private fun mapPositionWithOffset(
@@ -467,6 +470,7 @@ class PlaybackService : MediaSessionService() {
             setMediaItems(queueCopy, currentIndex, initialTargetPosMs)
         }
         standbyPlayer = nextPlayer
+        standbyMeasurements = AudioDiagnosticsMonitor.PlayerMeasurements(this, nextPlayer)
 
         val errorListener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
@@ -726,6 +730,8 @@ class PlaybackService : MediaSessionService() {
         pendingSwapRunnable = null
         val standby = standbyPlayer
         standbyPlayer = null
+        standbyMeasurements?.release()
+        standbyMeasurements = null
         standby?.let { p ->
             runCatching {
                 p.stop()

@@ -20,6 +20,42 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37], application = AiiApplication::class)
 class PlaybackHandoffTest {
+    @Test fun unreadableRepeatAllQueueStopsAfterOnePass() {
+        val controller = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = controller.get()
+        val file = java.io.File(service.cacheDir, "broken.mp4")
+        try {
+            file.writeBytes(byteArrayOf(0, 0, 0, 0))
+            val player = PlaybackService::class.java.getDeclaredField("activePlayer")
+                .also { it.isAccessible = true }.get(service) as ExoPlayer
+            var errors = 0
+            player.addListener(object : Player.Listener {
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) { errors++ }
+            })
+            val items = (1..3).map {
+                androidx.media3.common.MediaItem.Builder()
+                    .setMediaId(it.toString()).setUri(android.net.Uri.fromFile(file)).build()
+            }
+            player.repeatMode = Player.REPEAT_MODE_ALL
+            player.setMediaItems(items)
+            player.playWhenReady = true
+            player.prepare()
+            val main = Shadows.shadowOf(Looper.getMainLooper())
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            while (player.playWhenReady && errors <= items.size && System.nanoTime() < deadline) {
+                main.idleFor(100L, TimeUnit.MILLISECONDS)
+                Thread.sleep(10)
+            }
+            assertFalse("Unreadable queue did not stop after $errors errors (state=${player.playbackState}, index=${player.currentMediaItemIndex})", player.playWhenReady)
+            assertEquals(items.size, errors)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+        } finally {
+            controller.destroy()
+            file.delete()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
     @Test fun bufferingMustResolveByDeadline() {
         val controller = Robolectric.buildService(PlaybackService::class.java).create()
         val service = controller.get()

@@ -20,7 +20,6 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.analytics.AnalyticsListener
 import com.aii.player.data.model.MediaQualityBadges
 import com.aii.player.data.model.MediaQualityClassifier
 import com.aii.player.data.model.PlaybackMode
@@ -58,13 +57,13 @@ class ShortsPlayerPool(context: Context) {
     private val mayPlay: Boolean
         get() = isPoolActive && !backgroundPaused && !_isUserPaused.value && hasAudioFocus
     private var activeDiagnosticsSlot: PoolSlot? = null
-    private var activeDiagnosticsListener: AnalyticsListener? = null
 
     private val mediaAudioAttributes: AudioAttributes =
         LosslessRenderersFactory.LOSSLESS_AUDIO_ATTRIBUTES
 
     private inner class PoolSlot(val id: Int) {
         val player: ExoPlayer = buildShortExoPlayer()
+        val measurements = AudioDiagnosticsMonitor.PlayerMeasurements(appContext, player, isShort = true)
         var boundUri: String? = null
         var boundTitle: String = ""
         var attachedTextureView: TextureView? = null
@@ -209,6 +208,7 @@ class ShortsPlayerPool(context: Context) {
             audioProbeJob?.cancel()
             audioProbeJob = null
             clearSurface()
+            measurements.release()
             player.removeListener(listener)
             runCatching {
                 player.stop()
@@ -469,26 +469,18 @@ class ShortsPlayerPool(context: Context) {
         }
         detachActiveDiagnostics()
         if (slot == null) return
-        val listener = AudioDiagnosticsMonitor.createAnalyticsListener(appContext)
-        slot.player.addAnalyticsListener(listener)
+        slot.measurements.activate()
         activeDiagnosticsSlot = slot
-        activeDiagnosticsListener = listener
         AudioDiagnosticsMonitor.updateActiveSource(
             title = slot.boundTitle,
             mode = PlaybackMode.VIDEO,
             sourceKindLabel = "SHORT"
         )
-        AudioDiagnosticsMonitor.refreshSystemOutput(appContext)
     }
 
     private fun detachActiveDiagnostics() {
-        val slot = activeDiagnosticsSlot
-        val listener = activeDiagnosticsListener
-        if (slot != null && listener != null) {
-            runCatching { slot.player.removeAnalyticsListener(listener) }
-        }
+        activeDiagnosticsSlot?.measurements?.deactivate()
         activeDiagnosticsSlot = null
-        activeDiagnosticsListener = null
     }
 
     fun registerTextureView(uri: String, textureView: TextureView) {
