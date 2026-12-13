@@ -39,6 +39,12 @@ class AudioFlingerTest(unittest.TestCase):
             incomplete = DUMP.replace(field, "")
             self.assertFalse(self.compare(incomplete, incomplete))
 
+    def test_empty_flags_and_unparsed_competing_track_fail_closed(self):
+        incomplete = DUMP.replace("Output flags: 0x2", "Output flags:")
+        self.assertFalse(self.compare(incomplete, incomplete))
+        self.assertIsNone(parse_active_media_track(DUMP + "42 YES 12345 68 unreadable", [12345]))
+        self.assertIsNone(parse_active_media_track(DUMP.replace("Standby: no", "Standby: YES")))
+
     def test_rate_and_gain_mismatches(self):
         self.assertFalse(self.compare(DUMP, DUMP.replace("48000", "176400")))
         self.assertFalse(self.compare(DUMP, DUMP.replace("0.00", "-0.50")))

@@ -107,7 +107,7 @@ def parse_active_media_track(
     for block in thread_blocks:
         if not block.startswith("Output thread 0x"):
             continue
-        if "Standby: yes" in block:
+        if re.search(r"^\s*Standby:\s*yes\b", block, re.MULTILINE | re.IGNORECASE):
             continue
 
         thread_type_match = re.search(
@@ -129,11 +129,6 @@ def parse_active_media_track(
 
         for line in block.splitlines():
             stripped = line.strip()
-            if not re.search(r"\byes\b", stripped):
-                continue
-            if not TRACK_SR_RE.search(stripped):
-                continue
-
             line_pid, line_session = _extract_track_pid_and_session(stripped)
             if line_pid is None or (pid_set is not None and line_pid not in pid_set):
                 continue
@@ -173,7 +168,7 @@ def parse_active_media_track(
             channel_mask = None
             volume_lr = None
 
-        flags_match = re.search(r"Output flags:\s*(.+)", block)
+        flags_match = re.search(r"Output flags:[ \t]*([^\r\n]+)", block)
         flags = flags_match.group(1).strip() if flags_match else None
 
         effect_uuids = sorted(
