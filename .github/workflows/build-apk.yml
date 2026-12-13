@@ -2,82 +2,104 @@ name: Build & Verify A-II Player APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-verify:
+  verify:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v6
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
         with:
           java-version: '21'
-          distribution: 'temurin'
-
-      - name: Setup Android SDK (API 37)
-        uses: android-actions/setup-android@v4
-
-      - name: Install Android 17 SDK & Build Tools 37
+          distribution: temurin
+      - uses: android-actions/setup-android@v4
+      - name: Install Android 17 SDK
+        run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "build-tools;36.0.0"
+      - name: Test AudioFlinger comparisons
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Run unit tests, Android lint and R8
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          yes | sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "build-tools;36.0.0"
+          ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
+          test -s app/build/outputs/mapping/release/mapping.txt
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Check APK signing and publication rules offline
+        run: |
+          export PATH="$ANDROID_HOME/build-tools/37.0.0:$PATH"
+          bash scripts/test_release.sh app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Build an installable preview with a separate app ID
+        run: ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v7
+        with:
+          name: A-II-Player-preview
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Keep verification reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verification-reports
+          path: |
+            app/build/reports/
+            app/build/test-results/
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-release
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Run unit & DefaultAudioSink pipeline verification tests
-        run: ./gradlew testDebugUnitTest --no-daemon
-
-      - name: Build Android 17 Release APK (R8 Minified)
+  publish:
+    # Only an explicitly pinned release certificate enables publishing.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AII_SIGNER_SHA256 != ''
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: aii-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "build-tools;37.0.0"
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-release
+      - name: Sign and verify the release certificate
         env:
           AII_KEYSTORE_BASE64: ${{ secrets.AII_KEYSTORE_BASE64 }}
           AII_KEYSTORE_PASSWORD: ${{ secrets.AII_KEYSTORE_PASSWORD }}
           AII_KEY_ALIAS: ${{ secrets.AII_KEY_ALIAS }}
           AII_KEY_PASSWORD: ${{ secrets.AII_KEY_PASSWORD }}
+          AII_SIGNER_SHA256: ${{ vars.AII_SIGNER_SHA256 }}
         run: |
-          if [ -n "${AII_KEYSTORE_BASE64}" ] && [ -n "${AII_KEYSTORE_PASSWORD}" ] && [ -n "${AII_KEY_ALIAS}" ] && [ -n "${AII_KEY_PASSWORD}" ]; then
-            echo "${AII_KEYSTORE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
-            export AII_KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
-            echo "SIGNING_MODE=release-keystore" >> "$GITHUB_ENV"
-          else
-            echo "No release keystore secrets configured; building R8-minified APK with debug signingConfig."
-            echo "SIGNING_MODE=debug-keystore-fallback" >> "$GITHUB_ENV"
-          fi
-          ./gradlew assembleRelease --no-daemon
-          test -f app/build/outputs/mapping/release/mapping.txt
-          cp app/build/outputs/apk/release/app-release.apk A-II-Player-v1.0.0-android17.apk
-          sha256sum A-II-Player-v1.0.0-android17.apk
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: A-II-Player-v1.0.0-android17-apk
-          path: A-II-Player-v1.0.0-android17.apk
-
-      - name: Publish Native APK to GitHub Release v1.0.0
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+          export PATH="$ANDROID_HOME/build-tools/37.0.0:$PATH"
+          bash scripts/sign_release.sh app-release-unsigned.apk A-II-Player-android17.apk
+      - name: Publish a new version once
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          SHA256=$(sha256sum A-II-Player-v1.0.0-android17.apk | awk '{print $1}')
-          NOTES="SHA-256: \`${SHA256}\` | R8 Minified | Signing: \`${SIGNING_MODE}\`"
-
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 A-II-Player-v1.0.0-android17.apk --clobber
-            gh release edit v1.0.0 --title "A-II Player v1.0.0" --notes "$NOTES"
-          else
-            gh release create v1.0.0 A-II-Player-v1.0.0-android17.apk \
-              --target main \
-              --title "A-II Player v1.0.0" \
-              --notes "$NOTES"
-          fi
+          export PATH="$ANDROID_HOME/build-tools/37.0.0:$PATH"
+          bash scripts/publish_release.sh A-II-Player-android17.apk

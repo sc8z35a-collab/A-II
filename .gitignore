@@ -10,3 +10,10 @@
 .cxx
 *.jks
 *.keystore
+.kotlin/
+__pycache__/
+*.p12
+*.apk
+
+/audio_flinger_aii.txt
+/audio_flinger_reference.txt

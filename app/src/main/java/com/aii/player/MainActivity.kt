@@ -13,6 +13,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.graphics.Rect
 import android.graphics.drawable.Icon as AndroidIcon
 import android.os.Build
 import android.os.Bundle
@@ -93,6 +94,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aii.player.data.model.AudioItem
 import com.aii.player.data.model.LibraryTrack
@@ -102,6 +104,7 @@ import com.aii.player.data.model.VideoItem
 import com.aii.player.ui.MainTab
 import com.aii.player.ui.MainViewModel
 import com.aii.player.ui.MediaLibraryMode
+import com.aii.player.ui.ShuffleMediaKind
 import com.aii.player.ui.components.MiniPlayerBar
 import com.aii.player.ui.components.PairLinkDialog
 import com.aii.player.ui.components.SlimTopSearchBar
@@ -187,7 +190,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (canEnterVideoPipNow()) {
+        // Android 12+ already handles this via setAutoEnterEnabled.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && canEnterVideoPipNow()) {
             val isShorts = viewModel.selectedTab.value == MainTab.SHORTS
             val aspect = if (isShorts) {
                 viewModel.shortsVideoAspectRatio.value
@@ -324,6 +328,14 @@ class MainActivity : ComponentActivity() {
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(rational)
             .setActions(listOf(prevAction, playPauseAction, nextAction))
+        val bounds = Rect()
+        if (window.decorView.getGlobalVisibleRect(bounds) && !bounds.isEmpty) {
+            val w = minOf(bounds.width(), (bounds.height() * clamped).roundToInt())
+            val h = minOf(bounds.height(), (bounds.width() / clamped).roundToInt())
+            val left = bounds.centerX() - w / 2
+            val top = bounds.centerY() - h / 2
+            if (w > 0 && h > 0) builder.setSourceRectHint(Rect(left, top, left + w, top + h))
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnter)
             builder.setSeamlessResizeEnabled(true)
@@ -384,47 +396,28 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         }.toTypedArray()
     }
 
-    fun checkMediaGranted(): Boolean {
-        return when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED ||
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
-                    PackageManager.PERMISSION_GRANTED ||
-                    ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-                    ) == PackageManager.PERMISSION_GRANTED
-            }
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED ||
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
-                    PackageManager.PERMISSION_GRANTED
-            }
-            else -> {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                    PackageManager.PERMISSION_GRANTED
-            }
-        }
-    }
+    val repository = viewModel.repository
+    var canReadAudio by remember { mutableStateOf(repository.hasAudioPermission()) }
+    var canReadVideo by remember { mutableStateOf(repository.hasVideoPermission()) }
+    var fullVideo by remember { mutableStateOf(repository.hasFullVideoPermission()) }
 
-    var hasMediaPermission by remember { mutableStateOf(checkMediaGranted()) }
+    fun checkPermissions() {
+        canReadAudio = repository.hasAudioPermission()
+        canReadVideo = repository.hasVideoPermission()
+        fullVideo = repository.hasFullVideoPermission()
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        hasMediaPermission = checkMediaGranted()
-        if (hasMediaPermission) {
-            viewModel.refreshMedia()
-        }
+        checkPermissions()
+        viewModel.refreshMedia()
     }
-
+    LifecycleResumeEffect(Unit) {
+        checkPermissions()
+        onPauseOrDispose { }
+    }
     LaunchedEffect(Unit) {
-        if (hasMediaPermission) {
-            viewModel.refreshMedia()
-        } else {
-            permissionLauncher.launch(requiredPermissions)
-        }
+        if (!canReadAudio && !canReadVideo) permissionLauncher.launch(requiredPermissions)
     }
 
     LaunchedEffect(Unit) {
@@ -450,7 +443,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
     val isSearchOpen by viewModel.isSearchOpen.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
-    val favoriteKeys by viewModel.favoriteKeys.collectAsStateWithLifecycle()
+    val savedFavoriteKeys by viewModel.favoriteKeys.collectAsStateWithLifecycle()
     val showArtistName by viewModel.showArtistName.collectAsStateWithLifecycle()
     val showVideoThumbnails by viewModel.showVideoThumbnails.collectAsStateWithLifecycle()
     val pipEnabled by viewModel.pipEnabled.collectAsStateWithLifecycle()
@@ -515,6 +508,18 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
         (context as? MainActivity)?.updatePipConfiguration(autoEnter, activeAspect, playingNow)
     }
 
+    val favoriteKeys = remember(savedFavoriteKeys, tracks) {
+        buildSet {
+            addAll(savedFavoriteKeys)
+            for (track in tracks) {
+                val video = track.videoItem?.uriString ?: continue
+                if (track.favoriteKey in savedFavoriteKeys || video in savedFavoriteKeys) {
+                    add(track.favoriteKey)
+                    add(video)
+                }
+            }
+        }
+    }
     val favoriteTracks = remember(tracks, videos, favoriteKeys) {
         if (favoriteKeys.isEmpty()) {
             emptyList()
@@ -735,7 +740,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                 tracks = tracks,
                                 currentTrackId = currentTrack?.trackId,
                                 isScanning = isScanning,
-                                hasPermission = hasMediaPermission,
+                                hasPermission = canReadAudio || tracks.isNotEmpty(),
                                 isDenseGridMode = isDenseGridMode,
                                 showArtistName = showArtistName,
                                 showVideoThumbnails = showVideoThumbnails,
@@ -756,7 +761,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                                 labeledVideoUris = labeledVideoUris,
                                 pairs = pairs,
                                 isScanning = isScanning,
-                                hasPermission = hasMediaPermission,
+                                hasPermission = canReadVideo,
                                 isDenseGridMode = isDenseGridMode,
                                 showArtistName = showArtistName,
                                 showVideoThumbnails = showVideoThumbnails,
@@ -779,7 +784,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             favoriteKeys = favoriteKeys,
                             shortsPool = viewModel.shortsPool,
                             isInPipMode = isInPipMode,
-                            hasPermission = hasMediaPermission,
+                            hasPermission = canReadVideo,
                             showArtistName = showArtistName,
                             onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
                             onTargetPageChanged = viewModel::onShortTargetPageChanged,
@@ -799,7 +804,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             pairs = pairs,
                             currentTrackId = currentTrack?.trackId,
                             isScanning = isScanning,
-                            hasPermission = hasMediaPermission,
+                            hasPermission = if (shuffleMediaKind == ShuffleMediaKind.VIDEOS) canReadVideo else canReadAudio,
                             isDenseGridMode = isDenseGridMode,
                             showArtistName = showArtistName,
                             showVideoThumbnails = showVideoThumbnails,
@@ -823,7 +828,7 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                             tracks = favoriteTracks,
                             currentTrackId = currentTrack?.trackId,
                             isScanning = isScanning,
-                            hasPermission = hasMediaPermission,
+                            hasPermission = canReadAudio || canReadVideo,
                             isDenseGridMode = isDenseGridMode,
                             showArtistName = showArtistName,
                             showVideoThumbnails = showVideoThumbnails,
@@ -1056,6 +1061,9 @@ private fun AiiPlayerAppRoot(viewModel: MainViewModel) {
                 onTogglePipEnabled = viewModel::setPipEnabled,
                 onToggleAutoHidePlayerUi = viewModel::setAutoHidePlayerUi,
                 onRunVerification = viewModel::runManualPipelineVerification,
+                onManageAccess = if (!canReadAudio || !fullVideo) {
+                    { permissionLauncher.launch(requiredPermissions) }
+                } else null,
                 onBack = { viewModel.setSettingsOpen(false) }
             )
         }

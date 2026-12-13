@@ -24,6 +24,7 @@ import com.aii.player.playback.LosslessFrameExtractor
 import com.aii.player.playback.ShortsPlayerPool
 import com.aii.player.ui.components.FastThumbnailEngine
 import com.aii.player.verification.PipelineVerifier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -181,12 +182,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         coordinator.connect()
-        coordinator.onMediaPlaybackError = { failedUri ->
-            handlePossibleDeletedMediaUri(failedUri)
-        }
-        shortsPool.onShortPlaybackError = { failedUri ->
-            handlePossibleDeletedMediaUri(failedUri)
-        }
+        // A failed read can mean lost access, an unsupported codec or transient storage.
+        // Only a complete MediaStore scan can confirm removal.
+        coordinator.onMediaPlaybackError = { scheduleSilentMediaRefresh() }
+        shortsPool.onShortPlaybackError = { scheduleSilentMediaRefresh() }
         registerMediaStoreObservers()
 
         viewModelScope.launch {
@@ -222,7 +221,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             var lastRecordedId: String? = null
             coordinator.currentTrack.collect { track ->
-                if (track != null && track.trackId != lastRecordedId) {
+                if (track == null) {
+                    lastRecordedId = null
+                } else if (track.trackId != lastRecordedId) {
                     lastRecordedId = track.trackId
                     val keys = buildList {
                         track.audioItem?.uriString?.let { add(it) }
@@ -269,7 +270,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun scheduleSilentMediaRefresh() {
-        if (!repository.hasAnyMediaPermission()) return
         mediaObserverDebounceJob?.cancel()
         mediaObserverDebounceJob = viewModelScope.launch {
             delay(350L)
@@ -277,25 +277,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun handlePossibleDeletedMediaUri(failedUri: String) {
-        viewModelScope.launch {
-            val stillExists = repository.isMediaUriAccessible(failedUri)
-            if (!stillExists) {
-                repository.purgeDeletedMediaUri(failedUri)
-            }
-        }
-    }
-
     fun runManualPipelineVerification() {
         if (_isRunningVerification.value) return
+        _isRunningVerification.value = true
+        _verificationReport.value = null
         viewModelScope.launch {
-            _isRunningVerification.value = true
             try {
                 AudioDiagnosticsMonitor.refreshSystemOutput(app)
                 val report = withContext(Dispatchers.Default) {
                     PipelineVerifier.runFullVerificationSuite(app)
                 }
                 _verificationReport.value = report
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("MainViewModel", "Audio verification failed", error)
+                _captureFeedback.tryEmit("音声経路を検証できませんでした。再試行してください。")
             } finally {
                 _isRunningVerification.value = false
             }
@@ -508,7 +505,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val pos = if (shortsPool.activeUri.value == uri) {
             shortsPool.currentPositionMs()
         } else {
-            shortPositionsByUri[uri] ?: repository.getLastShortPositionMs()
+            shortPositionsByUri[uri]
+                ?: if (repository.getLastShortUri() == uri) repository.getLastShortPositionMs() else 0L
         }
         shortPositionsByUri[uri] = pos
         repository.saveShortResumeState(uri, pos, _isShortRandomMode.value)
@@ -556,8 +554,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 shortsPool.syncWindow(
                     videos = feed,
                     activeIndex = nextIdx,
-                    initialStartPositionMs = 0L,
-                    resetUserPaused = true
+                    initialStartPositionMs = shortPositionsByUri[nextUri]
+                        ?: if (restored == nextUri) repository.getLastShortPositionMs() else 0L,
+                    resetUserPaused = false
                 )
             }
         } else if (_selectedTab.value == MainTab.SHORTS) {
@@ -728,7 +727,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshMedia(silent: Boolean = false) {
         viewModelScope.launch {
-            repository.refreshAll(showScanningIndicator = !silent)
+            if (!repository.refreshAll(showScanningIndicator = !silent) && !silent) {
+                _captureFeedback.tryEmit("メディアを読み込めませんでした。再読み込みしてください。")
+            }
             AudioDiagnosticsMonitor.refreshSystemOutput(app)
             if (!silent) {
                 FastThumbnailEngine.clearNegativeCache()
@@ -893,8 +894,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shortsPool.resumeFromForeground()
         }
         AudioDiagnosticsMonitor.refreshSystemOutput(app)
-        if (repository.hasAnyMediaPermission()) {
-            refreshMedia(silent = true)
-        }
+        refreshMedia(silent = true)
     }
 }

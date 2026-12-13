@@ -1,36 +1,34 @@
 package com.aii.player.playback
 
 import android.content.Context
-import android.media.AudioFormat
+import android.os.Build
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
+import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import com.aii.player.verification.SystemAudioInspector
 import com.aii.player.verification.UsbBitPerfectResult
+import java.nio.ByteBuffer
 
 /**
- * Pass-through RenderersFactory designed to minimize app-side audio/video alteration:
- * - AudioProcessor chain = 0 processors (emptyArray())
- * - 16-bit PCM stays bit-exact ENCODING_PCM_16BIT;
- *   on Android 14+ USB DAC bit-perfect mode, preserves native 24-bit (ENCODING_PCM_24BIT_PACKED)
- *   and 32-bit integer (ENCODING_PCM_32BIT) encodings instead of forcing 32-bit float;
- *   on non-bit-perfect mixer output, enables high-resolution float output (~24-bit mantissa)
- *   to avoid down-quantization to 16-bit
- * - AudioOutput playback parameters pitch/speed stretching disabled
- * - Requests Android 14+ USB DAC MIXER_BEHAVIOR_BIT_PERFECT BEFORE AudioTrack creation
- *   and reports the actual application result to [AudioDiagnosticsMonitor]
- * - Platform MediaCodec hardware video decode directly to Surface
+ * No app DSP. Media3 handles PCM16 and converts packed PCM24 to a numerically exact float.
+ * For PCM32 LE, use native integer output on supporting Android 12+ routes. Android's
+ * downstream mixer and the physical device may still change the signal.
  */
 @OptIn(UnstableApi::class)
 class LosslessRenderersFactory(
@@ -63,51 +61,143 @@ class LosslessRenderersFactory(
             AudioDiagnosticsMonitor.recordAudioSinkBuilt(processors.size)
         }
 
-        val builder = DefaultAudioSink.Builder(context)
+        val output = PcmOutputProvider(
+            customAudioOutputProvider ?: AudioTrackAudioOutputProvider.Builder(context).build()
+        ) { config ->
+            // A manual capture must never change the real DAC route.
+            if (customAudioOutputProvider == null && reportToDiagnostics) {
+                val result = SystemAudioInspector.tryConfigureUsbBitPerfect(
+                    context.applicationContext, config.sampleRate, config.encoding, config.channelMask
+                )
+                lastUsbBitPerfectResult = result
+                AudioDiagnosticsMonitor.recordUsbBitPerfectResult(result)
+            }
+        }
+        val delegate = DefaultAudioSink.Builder(context)
             .setAudioProcessors(processors)
             .setEnableFloatOutput(true)
             .setEnableAudioOutputPlaybackParameters(false)
-        if (customAudioOutputProvider != null) {
-            builder.setAudioOutputProvider(customAudioOutputProvider)
-        }
-        val delegate = builder.build()
-        return BitPerfectForwardingAudioSink(
-            appContext = context.applicationContext,
-            delegate = delegate,
-            reportToDiagnostics = reportToDiagnostics,
-            onUsbResult = { result -> lastUsbBitPerfectResult = result }
-        )
+            .setAudioOutputProvider(output)
+            .build()
+        return IntegerPcmSink(delegate, output)
     }
 
     /**
-     * Configures Android 14+ USB DAC bit-perfect mixer attributes right BEFORE DefaultAudioSink
-     * creates the underlying AudioTrack, preserving exact 16/24/32-bit integer PCM encodings
-     * and recording the actual applied result.
+     * Media3 1.11 converts every high-resolution integer input to float, losing eight
+     * significant bits for PCM32. Its transparent 4-byte path only trims and copies
+     * frames. Tag that path locally, restoring the native encoding before buffer sizing,
+     * the volume ramp and AudioTrack creation. Never send integer data to a float track.
      */
-    private class BitPerfectForwardingAudioSink(
-        private val appContext: Context,
-        delegate: AudioSink,
-        private val reportToDiagnostics: Boolean,
-        private val onUsbResult: (UsbBitPerfectResult) -> Unit
-    ) : ForwardingAudioSink(delegate) {
+    private object IntegerFrames
+
+    private class PcmOutputProvider(
+        delegate: AudioOutputProvider,
+        val onOutput: (AudioOutputProvider.OutputConfig) -> Unit
+    ) : ForwardingAudioOutputProvider(delegate) {
+        private var activeConfig: AudioOutputProvider.OutputConfig? = null
+        var audible = true
+            set(value) {
+                if (value && !field) activeConfig?.let(onOutput)
+                field = value
+            }
+        var configuringInteger = false
+
+        override fun getOutputConfig(config: AudioOutputProvider.FormatConfig): AudioOutputProvider.OutputConfig {
+            val format = config.format
+            if (format.customData !== IntegerFrames) {
+                check(!configuringInteger) { "PCM32 format marker lost" }
+                return super.getOutputConfig(config)
+            }
+            check(format.pcmEncoding == C.ENCODING_PCM_FLOAT)
+            val native = format.buildUpon().setCustomData(null).setPcmEncoding(C.ENCODING_PCM_32BIT).build()
+            val requested = AudioOutputProvider.FormatConfig.Builder(native)
+                .setAudioAttributes(config.audioAttributes)
+                .setAudioSessionId(config.audioSessionId)
+                .setPreferredDevice(config.preferredDevice)
+                .setVirtualDeviceId(config.virtualDeviceId)
+                .setEnableTunneling(config.enableTunneling)
+                .setPreferredBufferSize(config.preferredBufferSize)
+                .setEnableHighResolutionPcmOutput(true)
+                .build()
+            check(super.getFormatSupport(requested).supportLevel == AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY)
+            return super.getOutputConfig(requested).also {
+                check(it.encoding == C.ENCODING_PCM_32BIT && it.sampleRate == native.sampleRate)
+            }
+        }
+
+        override fun getAudioOutput(config: AudioOutputProvider.OutputConfig): AudioOutput {
+            activeConfig = config
+            if (audible) onOutput(config)
+            return super.getAudioOutput(config)
+        }
+    }
+
+    private class IntegerPcmSink(delegate: AudioSink, private var output: PcmOutputProvider) :
+        ForwardingAudioSink(delegate) {
+        private var pendingNative: AudioSink.AudioSinkConfig? = null
+
+        override fun setAudioOutputProvider(audioOutputProvider: AudioOutputProvider) {
+            output = PcmOutputProvider(audioOutputProvider, output.onOutput).also { it.audible = output.audible }
+            super.setAudioOutputProvider(output)
+        }
+
+        override fun setVolume(volume: Float) {
+            output.audible = volume > 0f
+            super.setVolume(volume)
+        }
+
+        override fun getFormatSupport(format: Format): Int {
+            if (canUseInteger(format)) return AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+            return super.getFormatSupport(format)
+        }
+
+        private fun canUseInteger(format: Format) =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                format.sampleMimeType == MimeTypes.AUDIO_RAW && format.pcmEncoding == C.ENCODING_PCM_32BIT
 
         override fun configure(config: AudioSink.AudioSinkConfig) {
-            val format = config.format
-            if (format.sampleRate > 0) {
-                val targetEncoding = resolveNativeAndroidPcmEncoding(format.pcmEncoding)
-                val channelMask = Util.getAudioTrackChannelConfig(format).coerceAtLeast(0)
-                val result = SystemAudioInspector.tryConfigureUsbBitPerfect(
-                    context = appContext,
-                    sampleRateHz = format.sampleRate,
-                    encoding = targetEncoding,
-                    channelMask = channelMask
-                )
-                onUsbResult(result)
-                if (reportToDiagnostics) {
-                    AudioDiagnosticsMonitor.recordUsbBitPerfectResult(result)
+            pendingNative = null
+            if (canUseInteger(config.format)) {
+                val transport = config.format.buildUpon()
+                    .setPcmEncoding(C.ENCODING_PCM_FLOAT)
+                    .setCustomData(IntegerFrames)
+                    .build()
+                output.configuringInteger = true
+                try {
+                    super.configure(AudioSink.AudioSinkConfig.Builder(transport)
+                        .setOutputChannelMapping(config.outputChannelMapping)
+                        .setTimeline(config.timeline)
+                        .setMediaPeriodId(config.mediaPeriodId)
+                        .build())
+                    pendingNative = config
+                    return
+                } catch (error: Exception) {
+                    Log.w("AiiPcm", "Native PCM32 unavailable, using float conversion", error)
+                } finally {
+                    output.configuringInteger = false
                 }
             }
             super.configure(config)
+        }
+
+        override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+            val position = buffer.position()
+            return try {
+                super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+            } catch (error: AudioSink.InitializationException) {
+                val original = pendingNative ?: throw error
+                if (position != buffer.position()) throw error
+                // Some devices advertise PCM32 but reject it at AudioTrack creation.
+                pendingNative = null
+                super.flush()
+                super.configure(original)
+                super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+            }
+        }
+
+        override fun reset() {
+            pendingNative = null
+            super.reset()
         }
     }
 
@@ -115,14 +205,6 @@ class LosslessRenderersFactory(
         const val ENFORCED_UNITY_GAIN: Float = 1.0f
         const val ENFORCED_SPEED: Float = 1.0f
         const val ENFORCED_PITCH: Float = 1.0f
-
-        fun resolveNativeAndroidPcmEncoding(media3PcmEncoding: Int): Int = when (media3PcmEncoding) {
-            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> AudioFormat.ENCODING_PCM_32BIT
-            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> AudioFormat.ENCODING_PCM_24BIT_PACKED
-            C.ENCODING_PCM_FLOAT -> AudioFormat.ENCODING_PCM_FLOAT
-            C.ENCODING_PCM_8BIT -> AudioFormat.ENCODING_PCM_8BIT
-            else -> AudioFormat.ENCODING_PCM_16BIT
-        }
 
         /**
          * Pure music AudioAttributes with OS Spatializer virtualization explicitly disabled

@@ -13,6 +13,25 @@ import org.junit.Test
 class PcmIntegrityAnalyzerTest {
 
     @Test
+    fun emptyOrIncompleteFramesNeverPass() {
+        fun compare(a: ByteArray, b: ByteArray) =
+            PcmIntegrityAnalyzer.compare16BitLittleEndian("boundary", 48000, 2, a, b)
+        for (size in listOf(0, 1, 2, 3, 5)) {
+            assertFalse(compare(ByteArray(size), ByteArray(size)).isBitExact)
+        }
+        val truncated = compare(ByteArray(4), ByteArray(5))
+        assertFalse(truncated.isBitExact)
+        assertEquals(3L, truncated.totalSamples)
+        assertEquals(2L, truncated.matchingSamples)
+        assertTrue(truncated.maxAbsErrorLsb > 0)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun missingControlSampleIsRejected() {
+        PcmIntegrityAnalyzer.injectSingleLsbAlteration(ByteArray(8), sampleIndex = 4)
+    }
+
+    @Test
     fun identicalPcm_yieldsZeroErrorAndMinusInfinityDb() {
         val vector = WavGenerator.generateMultiTone16BitStereo(sampleRateHz = 48_000, durationMs = 200)
         val metrics = PcmIntegrityAnalyzer.compare16BitLittleEndian(

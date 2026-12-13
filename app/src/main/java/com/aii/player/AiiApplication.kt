@@ -17,4 +17,10 @@ class AiiApplication : Application() {
         libraryRepository = LibraryRepository(this)
         playbackCoordinator = PlaybackCoordinator(this)
     }
+
+    // Simulated Android processes call this between tests.
+    override fun onTerminate() {
+        libraryRepository.close()
+        super.onTerminate()
+    }
 }

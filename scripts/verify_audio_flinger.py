@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import List, Optional
 
 STANDARD_SAMPLE_RATES = (
-    "8000|16000|22050|24000|32000|44100|48000|"
+    "8000|11025|12000|16000|22050|24000|32000|44100|48000|64000|"
     "88200|96000|176400|192000|352800|384000"
 )
 TRACK_SR_RE = re.compile(rf"\b({STANDARD_SAMPLE_RATES})\b")
@@ -47,7 +47,7 @@ ACTIVE_TRACK_PREFIX_RE = re.compile(
 
 @dataclasses.dataclass
 class ActiveTrackSnapshot:
-    thread_type: str
+    thread_type: Optional[str]
     client_pid: Optional[int]
     output_sample_rate: Optional[int]
     output_format: Optional[str]
@@ -101,18 +101,19 @@ def parse_active_media_track(
 ) -> Optional[ActiveTrackSnapshot]:
     """Extracts the matching active output thread and active media playback track from dumpsys."""
     thread_blocks = re.split(r"(?=^Output thread 0x)", dump_text, flags=re.MULTILINE)
-    pid_set = set(target_pids) if target_pids else None
+    pid_set = set(target_pids) if target_pids is not None else None
+    candidate: Optional[ActiveTrackSnapshot] = None
 
     for block in thread_blocks:
         if not block.startswith("Output thread 0x"):
             continue
-        if "Standby: yes" in block:
+        if re.search(r"^\s*Standby:\s*yes\b", block, re.MULTILINE | re.IGNORECASE):
             continue
 
         thread_type_match = re.search(
             r"Output thread 0x[0-9a-fA-F]+.*type \d+ \(([^)]+)\)", block
         )
-        thread_type = thread_type_match.group(1) if thread_type_match else "UNKNOWN"
+        thread_type = thread_type_match.group(1) if thread_type_match else None
 
         out_sr_match = re.search(r"Sample rate:\s*(\d+)\s*Hz", block)
         output_sr = int(out_sr_match.group(1)) if out_sr_match else None
@@ -128,20 +129,16 @@ def parse_active_media_track(
 
         for line in block.splitlines():
             stripped = line.strip()
-            if not re.search(r"\byes\b", stripped):
-                continue
-            if not TRACK_SR_RE.search(stripped):
-                continue
-
             line_pid, line_session = _extract_track_pid_and_session(stripped)
-            if pid_set is not None:
-                if line_pid is None or line_pid not in pid_set:
-                    continue
+            if line_pid is None or (pid_set is not None and line_pid not in pid_set):
+                continue
+            if matched_line is not None or candidate is not None:
+                # During a handoff multiple tracks can share a PID. Never guess which is audible.
+                return None
 
             matched_line = stripped
             matched_pid = line_pid
             matched_session = line_session
-            break
 
         if matched_line is None:
             continue
@@ -171,11 +168,7 @@ def parse_active_media_track(
             channel_mask = None
             volume_lr = None
 
-        if matched_session is None:
-            sess_match = re.search(r"Session\s+(\d+)", block)
-            matched_session = sess_match.group(1) if sess_match else None
-
-        flags_match = re.search(r"Output flags:\s*(.+)", block)
+        flags_match = re.search(r"Output flags:[ \t]*([^\r\n]+)", block)
         flags = flags_match.group(1).strip() if flags_match else None
 
         effect_uuids = sorted(
@@ -187,7 +180,7 @@ def parse_active_media_track(
             )
         )
 
-        return ActiveTrackSnapshot(
+        candidate = ActiveTrackSnapshot(
             thread_type=thread_type,
             client_pid=matched_pid,
             output_sample_rate=output_sr,
@@ -200,7 +193,7 @@ def parse_active_media_track(
             flags=flags,
             effect_uuids=effect_uuids,
         )
-    return None
+    return candidate
 
 
 def compare_snapshots(ref: ActiveTrackSnapshot, aii: ActiveTrackSnapshot) -> bool:
@@ -222,7 +215,7 @@ def compare_snapshots(ref: ActiveTrackSnapshot, aii: ActiveTrackSnapshot) -> boo
     print("-" * 94)
     all_match = True
     for name, ref_val, aii_val in checks:
-        if ref_val is None or aii_val is None:
+        if ref_val in (None, "", "UNKNOWN") or aii_val in (None, "", "UNKNOWN"):
             all_match = False
             status = "UNKNOWN"
         elif ref_val == aii_val:
@@ -234,7 +227,7 @@ def compare_snapshots(ref: ActiveTrackSnapshot, aii: ActiveTrackSnapshot) -> boo
 
     print("-" * 94)
     if all_match:
-        print("総合判定: PASS — OS内部のオーディオ経路・サンプルレート・形式・ゲイン・エフェクトが完全一致")
+        print("総合判定: PASS — 取得した経路情報が一致（PCMサンプルやDAC出力の一致は未検証）")
     else:
         print("総合判定: FAIL — 差異または未取得(UNKNOWN)項目あり（対象PID・端末音量・Dolby設定・同一ファイルか確認してください）")
     return all_match
@@ -302,10 +295,10 @@ def main() -> int:
     aii_snap = parse_active_media_track(aii_text, target_pids=aii_pids)
 
     if ref_snap is None:
-        print("エラー: 基準ダンプから一致するアクティブ再生トラックを検出できませんでした。", file=sys.stderr)
+        print("エラー: 基準ダンプから再生トラックを一意に検出できませんでした。PIDと同時再生を確認してください。", file=sys.stderr)
         return 2
     if aii_snap is None:
-        print("エラー: A-II Player ダンプから一致するアクティブ再生トラックを検出できませんでした。", file=sys.stderr)
+        print("エラー: A-II Player ダンプから再生トラックを一意に検出できませんでした。PIDと同時再生を確認してください。", file=sys.stderr)
         return 2
 
     return 0 if compare_snapshots(ref_snap, aii_snap) else 1

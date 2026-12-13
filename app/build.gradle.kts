@@ -11,8 +11,8 @@ android {
         applicationId = "com.aii.player"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -27,6 +27,10 @@ android {
         releaseKeyAlias.isNotBlank() &&
         releaseKeyPassword.isNotBlank()
 
+    val signingRequested = listOf("AII_KEYSTORE_PATH", "AII_KEYSTORE_PASSWORD", "AII_KEY_ALIAS", "AII_KEY_PASSWORD")
+        .any { !System.getenv(it).isNullOrBlank() }
+    require(!signingRequested || hasReleaseSigning) { "Incomplete release signing configuration" }
+
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
@@ -39,15 +43,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            // In CI a separate trusted step signs the verified, unsigned release.
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

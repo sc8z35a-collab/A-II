@@ -268,9 +268,12 @@ class AppLifecycleSmokeTest {
             vm.selectTab(com.aii.player.ui.MainTab.MEDIA)
             assertEquals(com.aii.player.ui.MediaLibraryMode.SONGS, vm.mediaLibraryMode.value)
 
+            // Two 32x32 black H.264 frames, 60s each. Corrupt files trigger automatic
+            // error recovery, racing the manual Previous and Next commands in this test.
+            val fixture = requireNotNull(javaClass.getResourceAsStream("/navigation.mp4")).use { it.readBytes() }
             val tempFiles = (1..5).map { idx ->
                 java.io.File(app.cacheDir, "nav_test_video_$idx.mp4").apply {
-                    writeBytes(byteArrayOf(0, 0, 0, 0))
+                    writeBytes(fixture)
                 }
             }
             try {
@@ -284,8 +287,8 @@ class AppLifecycleSmokeTest {
                         durationMs = 120_000L,
                         mimeType = "video/mp4",
                         dateAddedSec = 1_700_000_000L + idx,
-                        width = 1920,
-                        height = 1080,
+                        width = 32,
+                        height = 32,
                         artist = "Creator $idx"
                     )
                     LibraryTrack(
@@ -301,6 +304,7 @@ class AppLifecycleSmokeTest {
                     )
                 }
 
+                assertNotNull("Controller must connect for navigation checks", vm.player.value)
                 // Play Video 2, then jump to Video 5 -> Previous must return to Video 2 (previously played!)
                 vm.playFromList(queue, 1, PlaybackMode.VIDEO)
                 Shadows.shadowOf(Looper.getMainLooper()).idle()

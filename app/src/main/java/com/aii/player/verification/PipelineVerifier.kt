@@ -48,7 +48,7 @@ object PipelineVerifier {
     const val MEDIA3_STARTUP_RAMP_MS: Long = 20L
 
     const val VERIFIED_PATH_DESCRIPTION =
-        "WavExtractor -> LosslessRenderersFactory -> DefaultAudioSink -> AudioOutput.write() (定常区間 >=20ms; 先頭20msはMedia3クリック防止ランプ)"
+        "WavExtractor -> LosslessRenderersFactory -> DefaultAudioSink -> AudioOutput.write() （先頭20msのフェードインを除く。OSとDACは対象外）"
 
     fun steadyStateByteOffset(sampleRateHz: Int, channelCount: Int, bytesPerSample: Int = 2): Int {
         val rampFrames = Util.durationUsToSampleCount(Util.msToUs(MEDIA3_STARTUP_RAMP_MS), sampleRateHz).toInt()
@@ -61,8 +61,14 @@ object PipelineVerifier {
         val measuredOutputVolume: Float,
         val measuredPlaybackSpeed: Float,
         val configuredSampleRateHz: Int,
-        val configuredEncoding: Int
+        val configuredEncoding: Int,
+        val configuredChannelCount: Int
     )
+
+    private fun RealSinkRunResult.checkStereo16BitOutput(rateHz: Int) {
+        check(configuredSampleRateHz == rateHz && configuredEncoding == C.ENCODING_PCM_16BIT &&
+            configuredChannelCount == 2) { "Unexpected output format during PCM verification" }
+    }
 
     fun runFullVerificationSuite(
         context: Context,
@@ -75,6 +81,7 @@ object PipelineVerifier {
 
         val vec48k = WavGenerator.generateMultiTone16BitStereo(sampleRateHz = 48_000, durationMs = 1000)
         val run48k = runThroughRealLosslessAudioSink(appContext, vec48k.wavFileBytes)
+        run48k.checkStereo16BitOutput(vec48k.sampleRateHz)
         val (refSteady48k, actSteady48k) = extractSteadyStatePair(
             referencePcm = vec48k.rawPcmBytes,
             actualPcm = run48k.capturedPcmBytes,
@@ -83,7 +90,7 @@ object PipelineVerifier {
         )
         val metrics48k = PcmIntegrityAnalyzer.compare16BitLittleEndian(
             testLabel = "48kHz / 16-bit / 2ch (>=20ms)",
-            sampleRateHz = run48k.configuredSampleRateHz.takeIf { it > 0 } ?: vec48k.sampleRateHz,
+            sampleRateHz = run48k.configuredSampleRateHz,
             channelCount = vec48k.channelCount,
             referencePcm = refSteady48k,
             actualPcm = actSteady48k
@@ -91,6 +98,7 @@ object PipelineVerifier {
 
         val vec44k = WavGenerator.generateMultiTone16BitStereo(sampleRateHz = 44_100, durationMs = 1000)
         val run44k = runThroughRealLosslessAudioSink(appContext, vec44k.wavFileBytes)
+        run44k.checkStereo16BitOutput(vec44k.sampleRateHz)
         val (refSteady44k, actSteady44k) = extractSteadyStatePair(
             referencePcm = vec44k.rawPcmBytes,
             actualPcm = run44k.capturedPcmBytes,
@@ -99,14 +107,14 @@ object PipelineVerifier {
         )
         val metrics44k = PcmIntegrityAnalyzer.compare16BitLittleEndian(
             testLabel = "44.1kHz / 16-bit / 2ch (>=20ms)",
-            sampleRateHz = run44k.configuredSampleRateHz.takeIf { it > 0 } ?: vec44k.sampleRateHz,
+            sampleRateHz = run44k.configuredSampleRateHz,
             channelCount = vec44k.channelCount,
             referencePcm = refSteady44k,
             actualPcm = actSteady44k
         )
 
         val altered1Lsb = PcmIntegrityAnalyzer.injectSingleLsbAlteration(
-            actSteady48k,
+            refSteady48k,
             sampleIndex = 1234
         )
         val negativeControl = PcmIntegrityAnalyzer.compare16BitLittleEndian(
@@ -117,20 +125,12 @@ object PipelineVerifier {
             actualPcm = altered1Lsb
         )
 
-        val measuredProcessorCount = maxOf(
-            run48k.measuredAudioProcessorCount,
-            run44k.measuredAudioProcessorCount
-        )
-        val measuredGain = if (run48k.measuredOutputVolume == run44k.measuredOutputVolume) {
-            run48k.measuredOutputVolume
-        } else {
-            minOf(run48k.measuredOutputVolume, run44k.measuredOutputVolume)
-        }
-        val measuredSpeed = if (run48k.measuredPlaybackSpeed == run44k.measuredPlaybackSpeed) {
-            run48k.measuredPlaybackSpeed
-        } else {
-            maxOf(run48k.measuredPlaybackSpeed, run44k.measuredPlaybackSpeed)
-        }
+        // Report a deviation from either run, even when one is above unity and the other below.
+        val runs = listOf(run48k, run44k)
+        val measuredProcessorCount = runs.firstOrNull { it.measuredAudioProcessorCount != 0 }
+            ?.measuredAudioProcessorCount ?: 0
+        val measuredGain = runs.firstOrNull { it.measuredOutputVolume != 1f }?.measuredOutputVolume ?: 1f
+        val measuredSpeed = runs.firstOrNull { it.measuredPlaybackSpeed != 1f }?.measuredPlaybackSpeed ?: 1f
 
         return PipelineVerificationReport(
             timestampMs = System.currentTimeMillis(),
@@ -214,9 +214,10 @@ object PipelineVerifier {
             ) {
                 val all = pendingSampleBytes.toByteArray()
                 pendingSampleBytes.reset()
-                if (all.isNotEmpty()) {
-                    extractedChunks.add(all to timeUs)
-                }
+                // TrackOutput may already contain the beginning of the following sample.
+                check(size >= 0 && offset >= 0 && size == all.size - offset) { "Incomplete WAV sample" }
+                if (size > 0) extractedChunks.add((if (offset == 0) all else all.copyOf(size)) to timeUs)
+                if (offset > 0) pendingSampleBytes.write(all, size, offset)
             }
         }
 
@@ -233,20 +234,17 @@ object PipelineVerifier {
             /* length = */ wavBytes.size.toLong()
         )
         val extractor = WavExtractor()
-        extractor.init(extractorOutput)
-
-        val positionHolder = PositionHolder()
-        while (true) {
-            val result = extractor.read(extractorInput, positionHolder)
-            if (result == Extractor.RESULT_END_OF_INPUT || result == Extractor.RESULT_SEEK) {
-                break
+        try {
+            extractor.init(extractorOutput)
+            val positionHolder = PositionHolder()
+            while (true) {
+                val result = extractor.read(extractorInput, positionHolder)
+                if (result == Extractor.RESULT_END_OF_INPUT) break
+                check(result == Extractor.RESULT_CONTINUE) { "Unexpected seek during WAV verification" }
             }
-        }
-        extractor.release()
-
-        if (pendingSampleBytes.size() > 0) {
-            extractedChunks.add(pendingSampleBytes.toByteArray() to 0L)
-            pendingSampleBytes.reset()
+            check(pendingSampleBytes.size() == 0 && extractedChunks.isNotEmpty()) { "Incomplete WAV stream" }
+        } finally {
+            extractor.release()
         }
 
         val format = requireNotNull(detectedFormat) { "WavExtractor did not emit an audio Format" }
@@ -281,6 +279,7 @@ object PipelineVerifier {
                     audioSink.handleBuffer(directBuffer, ptsUs, /* encodedAccessUnitCount = */ 1)
                     guard++
                 }
+                check(!directBuffer.hasRemaining()) { "PCM sink stopped accepting input" }
             }
 
             audioSink.playToEndOfStream()
@@ -290,20 +289,22 @@ object PipelineVerifier {
                 audioSink.playToEndOfStream()
                 drainGuard++
             }
+            check(audioSink.isEnded) { "PCM sink did not finish draining" }
+            val capturedOutput = checkNotNull(captureProvider.lastOutput)
+            val config = checkNotNull(captureProvider.lastOutputConfig)
+            return RealSinkRunResult(
+                capturedPcmBytes = capturedOutput.capturedBytes(),
+                measuredAudioProcessorCount = factory.lastBuiltAudioProcessorCount,
+                measuredOutputVolume = capturedOutput.lastVolume,
+                measuredPlaybackSpeed = audioSink.playbackParameters.speed,
+                configuredSampleRateHz = config.sampleRate,
+                configuredEncoding = config.encoding,
+                configuredChannelCount = Integer.bitCount(config.channelMask)
+            )
         } finally {
             runCatching { audioSink.reset() }
-            runCatching { audioSink.release() }
+            audioSink.release()
         }
-
-        val capturedOutput = captureProvider.lastOutput
-        return RealSinkRunResult(
-            capturedPcmBytes = capturedOutput?.capturedBytes() ?: ByteArray(0),
-            measuredAudioProcessorCount = factory.lastBuiltAudioProcessorCount,
-            measuredOutputVolume = capturedOutput?.lastVolume ?: -1f,
-            measuredPlaybackSpeed = audioSink.playbackParameters.speed,
-            configuredSampleRateHz = captureProvider.lastOutputConfig?.sampleRate ?: 0,
-            configuredEncoding = captureProvider.lastOutputConfig?.encoding ?: C.ENCODING_INVALID
-        )
     }
 
     /**
@@ -424,6 +425,7 @@ object PipelineVerifier {
     private class ByteArrayDataReader(private val data: ByteArray) : DataReader {
         private var offset = 0
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
             if (this.offset >= data.size) return C.RESULT_END_OF_INPUT
             val toRead = minOf(length, data.size - this.offset)
             System.arraycopy(data, this.offset, buffer, offset, toRead)

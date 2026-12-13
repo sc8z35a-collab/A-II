@@ -25,12 +25,11 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -180,7 +179,8 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var activeWrapper: SurfaceTrackingForwardingPlayer? = null
     private var activePlayer: ExoPlayer? = null
-    private var activeAnalyticsListener: AnalyticsListener? = null
+    private var activeMeasurements: AudioDiagnosticsMonitor.PlayerMeasurements? = null
+    private var standbyMeasurements: AudioDiagnosticsMonitor.PlayerMeasurements? = null
 
     private var standbyPlayer: ExoPlayer? = null
     private var pendingSwapRunnable: Runnable? = null
@@ -192,27 +192,52 @@ class PlaybackService : MediaSessionService() {
     private val mediaAudioAttributes: AudioAttributes =
         LosslessRenderersFactory.LOSSLESS_AUDIO_ATTRIBUTES
 
+    private var consecutivePlaybackErrors = 0
+
     private val errorRecoveryListener = object : Player.Listener {
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            val currentPlayer = activePlayer ?: return
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && mediaItem != null) {
-                currentPlayer.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
-                currentPlayer.playbackParameters = PlaybackParameters.DEFAULT
-                if (!currentPlayer.playWhenReady) {
-                    currentPlayer.prepare()
-                    currentPlayer.play()
-                }
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                consecutivePlaybackErrors = 0
+                cancelPendingStandby()
             }
         }
 
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            cancelPendingStandby()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // A pause (including loss of audio focus) must win over a pending switch.
+            cancelPendingStandby()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) cancelPendingStandby()
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) consecutivePlaybackErrors = 0
+        }
+
         override fun onPlayerError(error: PlaybackException) {
-            Log.e(TAG, "Active player error (${error.errorCodeName}): ${error.message}", error)
             val currentPlayer = activePlayer ?: return
-            if (currentPlayer.hasNextMediaItem()) {
+            // A new seek or playlist can supersede an error before it reaches this listener.
+            if (currentPlayer.playerError !== error) return
+            Log.e(TAG, "Active player error (${error.errorCodeName})", error)
+            cancelPendingStandby()
+            consecutivePlaybackErrors++
+            // Bound retries even when repeat-all is enabled and the whole list is unreadable.
+            if (currentPlayer.playWhenReady && consecutivePlaybackErrors < currentPlayer.mediaItemCount &&
+                currentPlayer.hasNextMediaItem()
+            ) {
                 currentPlayer.seekToNextMediaItem()
                 currentPlayer.prepare()
-                currentPlayer.play()
             } else {
+                currentPlayer.pause()
                 currentPlayer.stop()
             }
         }
@@ -319,16 +344,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun attachActiveListeners(player: ExoPlayer) {
-        val analytics = AudioDiagnosticsMonitor.createAnalyticsListener(this)
-        activeAnalyticsListener = analytics
+        val measurements = standbyMeasurements ?: AudioDiagnosticsMonitor.PlayerMeasurements(this, player)
+        standbyMeasurements = null
+        activeMeasurements = measurements
+        measurements.activate()
         player.addListener(errorRecoveryListener)
-        player.addAnalyticsListener(analytics)
     }
 
     private fun detachActiveListeners(player: ExoPlayer) {
         player.removeListener(errorRecoveryListener)
-        activeAnalyticsListener?.let { player.removeAnalyticsListener(it) }
-        activeAnalyticsListener = null
+        activeMeasurements?.release()
+        activeMeasurements = null
     }
 
     private fun mapPositionWithOffset(
@@ -387,8 +413,14 @@ class PlaybackService : MediaSessionService() {
 
         val currentIndex = current.currentMediaItemIndex
         val itemCount = current.mediaItemCount
-        if (currentIndex !in 0 until itemCount) {
+        if (currentIndex !in 0 until itemCount || current.currentMediaItem?.mediaId != targetMediaId) {
             completePendingFuture(SessionError.ERROR_INVALID_STATE)
+            return
+        }
+
+        if (current.currentMediaItem?.localConfiguration?.uri?.toString() == targetUri) {
+            // A second tap may return to the active source before the first handoff completed.
+            completePendingFuture(SessionResult.RESULT_SUCCESS)
             return
         }
 
@@ -438,62 +470,48 @@ class PlaybackService : MediaSessionService() {
             setMediaItems(queueCopy, currentIndex, initialTargetPosMs)
         }
         standbyPlayer = nextPlayer
+        standbyMeasurements = AudioDiagnosticsMonitor.PlayerMeasurements(this, nextPlayer)
 
         val errorListener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                Log.w(TAG, "Standby switch error (${error.errorCodeName}); falling back to direct replace", error)
-                if (standbyPlayer === nextPlayer) {
-                    val active = activePlayer
-                    val fallbackExtras = Bundle().apply {
-                        putBoolean(EXTRA_HANDOFF_CONVERGED, false)
-                        putLong(EXTRA_HANDOFF_DRIFT_MS, Long.MAX_VALUE)
-                        putBoolean(EXTRA_SURFACE_TRANSFERRED, false)
-                    }
-                    cancelPendingStandby(
-                        resolveCode = SessionResult.RESULT_SUCCESS,
-                        extras = fallbackExtras
+                if (standbyPlayer !== nextPlayer) return
+                Log.w(TAG, "Cannot prepare target, keeping current player", error)
+                cancelPendingStandby(SessionError.ERROR_IO)
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (standbyPlayer === nextPlayer && mediaItem?.mediaId != targetMediaId) {
+                    cancelPendingStandby(SessionError.ERROR_INVALID_STATE)
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (standbyPlayer !== nextPlayer || activePlayer !== current) return
+                if (playbackState == Player.STATE_ENDED) {
+                    cancelPendingStandby(SessionError.ERROR_INVALID_STATE)
+                } else if (!wasPlaying && playbackState == Player.STATE_READY) {
+                    nextPlayer.removeListener(this)
+                    executeAtomicSwap(
+                        oldPlayer = current,
+                        newPlayer = nextPlayer,
+                        session = session,
+                        wasPlaying = false,
+                        measuredDriftMs = 0L,
+                        converged = true
                     )
-                    if (active != null) {
-                        val fallbackPos = mapPositionWithOffset(
-                            sourcePositionMs = active.currentPosition.coerceAtLeast(0L),
-                            videoOffsetMs = videoOffsetMs,
-                            isToVideo = isToVideo,
-                            targetDurationMs = targetDurationMs
-                        )
-                        active.setSeekParameters(SeekParameters.EXACT)
-                        active.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
-                        active.playbackParameters = PlaybackParameters.DEFAULT
-                        active.setMediaItems(queueCopy, currentIndex, fallbackPos)
-                        active.prepare()
-                        if (wasPlaying) active.play() else active.pause()
-                    }
                 }
             }
         }
         nextPlayer.addListener(errorListener)
-        nextPlayer.prepare()
-
         if (!wasPlaying) {
-            val pausedListener = object : Player.Listener {
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (standbyPlayer !== nextPlayer || activePlayer !== current) return
-                    if (playbackState == Player.STATE_READY) {
-                        nextPlayer.removeListener(this)
-                        nextPlayer.removeListener(errorListener)
-                        executeAtomicSwap(
-                            oldPlayer = current,
-                            newPlayer = nextPlayer,
-                            session = session,
-                            wasPlaying = false,
-                            measuredDriftMs = 0L,
-                            converged = true
-                        )
-                    }
-                }
+            val deadline = Runnable {
+                if (standbyPlayer === nextPlayer) cancelPendingStandby(SessionError.ERROR_IO)
             }
-            nextPlayer.addListener(pausedListener)
-            return
+            pendingSwapRunnable = deadline
+            mainHandler.postDelayed(deadline, MAX_TOTAL_HANDOFF_MS)
         }
+        nextPlayer.prepare()
+        if (!wasPlaying || standbyPlayer !== nextPlayer) return
 
         startPhaseLockedCalibration(
             oldPlayer = current,
@@ -542,24 +560,9 @@ class PlaybackService : MediaSessionService() {
                 if (newPlayer.playbackState != Player.STATE_READY || !newPlayer.isPlaying) {
                     settleStartElapsedMs = -1L
                     settleStartNewPosMs = -1L
-                    if (totalElapsed >= MAX_TOTAL_HANDOFF_MS && newPlayer.playbackState == Player.STATE_READY) {
-                        val expectedPos = mapPositionWithOffset(
-                            sourcePositionMs = oldPlayer.currentPosition.coerceAtLeast(0L),
-                            videoOffsetMs = videoOffsetMs,
-                            isToVideo = isToVideo,
-                            targetDurationMs = targetDurationMs
-                        )
-                        val finalDrift = expectedPos - newPlayer.currentPosition.coerceAtLeast(0L)
-                        Log.w(TAG, "Handoff timed out before playback lock; swapping with drift=${finalDrift}ms")
-                        newPlayer.removeListener(errorListener)
-                        executeAtomicSwap(
-                            oldPlayer = oldPlayer,
-                            newPlayer = newPlayer,
-                            session = session,
-                            wasPlaying = true,
-                            measuredDriftMs = finalDrift,
-                            converged = false
-                        )
+                    if (totalElapsed >= MAX_TOTAL_HANDOFF_MS) {
+                        // BUFFERING, IDLE and a suppressed READY player all need a hard bound.
+                        cancelPendingStandby(SessionError.ERROR_IO)
                         return
                     }
                     pendingSwapRunnable = this
@@ -570,7 +573,7 @@ class PlaybackService : MediaSessionService() {
                 val liveOldPos = oldPlayer.currentPosition.coerceAtLeast(0L)
                 val liveNewPos = newPlayer.currentPosition.coerceAtLeast(0L)
 
-                if (settleStartElapsedMs < 0L) {
+                if (settleStartElapsedMs < 0L && totalElapsed < MAX_TOTAL_HANDOFF_MS) {
                     settleStartElapsedMs = nowElapsed
                     settleStartNewPosMs = liveNewPos
                     pendingSwapRunnable = this
@@ -655,6 +658,7 @@ class PlaybackService : MediaSessionService() {
             runCatching { newPlayer.release() }
             return
         }
+        pendingSwapRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSwapRunnable = null
         standbyPlayer = null
 
@@ -683,10 +687,11 @@ class PlaybackService : MediaSessionService() {
             newPlayer.play()
         }
         newPlayer.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
+        // Detach before pausing so our own focus change cannot cancel a successful swap.
+        detachActiveListeners(oldPlayer)
         oldPlayer.volume = 0f
         oldPlayer.pause()
 
-        detachActiveListeners(oldPlayer)
         newPlayer.setAudioAttributes(mediaAudioAttributes, /* handleAudioFocus = */ true)
         attachActiveListeners(newPlayer)
         activePlayer = newPlayer
@@ -723,13 +728,16 @@ class PlaybackService : MediaSessionService() {
     ) {
         pendingSwapRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSwapRunnable = null
-        standbyPlayer?.let { p ->
+        val standby = standbyPlayer
+        standbyPlayer = null
+        standbyMeasurements?.release()
+        standbyMeasurements = null
+        standby?.let { p ->
             runCatching {
                 p.stop()
                 p.release()
             }
         }
-        standbyPlayer = null
         completePendingFuture(resolveCode, extras)
     }
 
@@ -737,18 +745,12 @@ class PlaybackService : MediaSessionService() {
         val manager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         val callback = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                activePlayer?.audioFormat?.let { format ->
-                    if (format.sampleRate > 0) {
-                        val targetEncoding =
-                            LosslessRenderersFactory.resolveNativeAndroidPcmEncoding(format.pcmEncoding)
-                        val result = SystemAudioInspector.tryConfigureUsbBitPerfect(
-                            context = this@PlaybackService,
-                            sampleRateHz = format.sampleRate,
-                            encoding = targetEncoding,
-                            channelMask = Util.getAudioTrackChannelConfig(format).coerceAtLeast(0)
-                        )
-                        AudioDiagnosticsMonitor.recordUsbBitPerfectResult(result)
-                    }
+                val path = AudioDiagnosticsMonitor.signalPath.value
+                if (path.isPlaying && path.audioTrackSampleRateHz > 0 && path.outputEncoding > 0) {
+                    val result = SystemAudioInspector.tryConfigureUsbBitPerfect(
+                        this@PlaybackService, path.audioTrackSampleRateHz, path.outputEncoding, path.outputChannelMask
+                    )
+                    AudioDiagnosticsMonitor.recordUsbBitPerfectResult(result)
                 }
                 AudioDiagnosticsMonitor.refreshSystemOutput(this@PlaybackService)
             }
