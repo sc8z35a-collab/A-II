@@ -25,6 +25,7 @@ import org.robolectric.annotation.Config
 class TestMediaProvider : ContentProvider() {
     var ids = listOf(10L, 20L)
     var invalidColumns = false
+    var unavailable: String? = null
     override fun onCreate() = true
     override fun getType(uri: Uri) = "video/mp4"
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -40,13 +41,20 @@ class TestMediaProvider : ContentProvider() {
                 "title" -> "video$id"
                 "_display_name" -> "video$id.mp4"
                 "artist" -> "Artist"
-                "duration" -> 30000
+                "is_recording" -> if (unavailable == "recording") 1 else 0
+                "_size" -> if (id == 20L && unavailable == "empty") 0 else 1_000_000
+                "duration" -> if (id == 20L && unavailable == "short") 500 else 30000
+                "volume_name" -> MediaStore.VOLUME_EXTERNAL_PRIMARY
+                "is_trashed", "is_pending" -> if (id == 20L && col == unavailable) 1 else 0
                 "width" -> 1920
                 "height" -> 1080
                 "mime_type" -> "video/mp4"
                 else -> 0
             }
         }.toTypedArray<Any>())
+        if (unavailable == "loading") {
+            cursor.extras = android.os.Bundle().apply { putBoolean(android.provider.DocumentsContract.EXTRA_LOADING, true) }
+        }
         return cursor
     }
 }
@@ -95,16 +103,22 @@ class MediaAccessTest {
                 }
                 "denied" -> permissions.denyPermissions(Manifest.permission.READ_MEDIA_VIDEO)
                 "incomplete" -> provider.invalidColumns = true
+                "loading" -> {
+                    provider.ids = listOf(10L)
+                    provider.unavailable = scenario
+                }
+                else -> provider.unavailable = scenario
             }
             library.refreshAll()
             val after = describe(db, library)
             assertEquals(before, after)
-            val expected = if (scenario == "partial") listOf(10L) else emptyList()
+            val expected = if (scenario in setOf("denied", "incomplete", "loading")) emptyList() else listOf(10L)
             assertEquals(expected, library.videoItems.value.map { it.id })
             assertTrue(library.hiddenVideoItems.value.isEmpty())
             assertTrue(library.deviceMediaSnapshot.value.recentlyPurgedUris.isEmpty())
             provider.ids = listOf(10L,20L)
             provider.invalidColumns = false
+            provider.unavailable = null
             permissions.grantPermissions(Manifest.permission.READ_MEDIA_VIDEO)
             library.refreshAll()
             val restored = describe(db, library)
@@ -119,6 +133,11 @@ class MediaAccessTest {
         }
     }
 
+    @Test fun loadingCursorIsNotACompletedScan() = checkPersistence("loading")
+    @Test fun trashedVideoCanBeRestored() = checkPersistence("is_trashed")
+    @Test fun pendingVideoCanBeRestored() = checkPersistence("is_pending")
+    @Test fun temporarilyEmptyVideoCanBeRestored() = checkPersistence("empty")
+    @Test fun filteredDurationIsNotADeletion() = checkPersistence("short")
     @Test fun partialGrantKeepsMetadata() = checkPersistence("partial")
     @Test fun noGrantKeepsMetadata() = checkPersistence("denied")
     @Test fun incompleteCursorKeepsMetadata() = checkPersistence("incomplete")
@@ -129,6 +148,28 @@ class MediaAccessTest {
             repeat(2) { launch { library.toggleFavorite(video) } }
         }
         assertFalse(video in library.favoriteKeys.value)
+    }
+
+    @Test fun temporarilyExcludedRecordingKeepsItsFavorite() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<AiiApplication>()
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+        val provider = Robolectric.setupContentProvider(TestMediaProvider::class.java, MediaStore.AUTHORITY)
+        provider.ids = listOf(100L)
+        val library = app.libraryRepository
+        library.refreshAll()
+        assertEquals(audio, library.audioItems.value.single().uriString)
+        library.toggleFavorite(audio)
+        provider.unavailable = "recording"
+        library.refreshAll()
+        assertTrue(library.audioItems.value.isEmpty())
+        assertTrue(audio in library.favoriteKeys.value)
+        provider.unavailable = null
+        library.refreshAll()
+        assertEquals(audio, library.audioItems.value.single().uriString)
+        assertTrue(audio in library.favoriteKeys.value)
+        provider.ids = emptyList()
+        library.refreshAll()
+        assertFalse(audio in library.favoriteKeys.value)
     }
 
     @Test fun verifyUsbPermission() {

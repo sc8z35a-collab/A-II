@@ -137,16 +137,8 @@ class LibraryRepository(context: Context) {
                 val audioScan = scanner.scanAudioFilesWithStatus()
                 val videoScan = scanner.scanVideoFilesWithStatus()
 
-                val authoritativeAudioUris = if (audioScan.authoritative && scanner.hasAudioPermission()) {
-                    audioScan.items.mapTo(HashSet()) { it.uriString }
-                } else {
-                    null
-                }
-                val authoritativeVideoUris = if (videoScan.authoritative && scanner.hasFullVideoPermission()) {
-                    videoScan.items.mapTo(HashSet()) { it.uriString }
-                } else {
-                    null
-                }
+                val authoritativeAudioUris = audioScan.catalogUris?.takeIf { scanner.hasAudioPermission() }
+                val authoritativeVideoUris = videoScan.catalogUris?.takeIf { scanner.hasFullVideoPermission() }
 
                 // Capture existing pairs BEFORE pruning so paired fallback thumbnail keys are also purged
                 val pairsBeforePrune = dbHelper.getAllPairs()
