@@ -13,6 +13,13 @@ if [[ "$latest" == "$tag" ]]; then
     echo "$tag has already been published. Keeping its APK and tag unchanged."
     exit 0
 fi
+# A leftover tag may point to a different commit from the APK being uploaded.
+existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+    --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+if [[ -n "$existing" && "$existing" != "$GITHUB_SHA" ]]; then
+    echo 'Release tag already points to a different revision' >&2
+    exit 1
+fi
 if [[ -n "$latest" ]]; then
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT

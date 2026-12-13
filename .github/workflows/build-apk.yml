@@ -32,6 +32,18 @@ jobs:
           ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
           test -s app/build/outputs/mapping/release/mapping.txt
           test -s app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Check APK signing and publication rules offline
+        run: |
+          export PATH="$ANDROID_HOME/build-tools/37.0.0:$PATH"
+          bash scripts/test_release.sh app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Build an installable preview with a separate app ID
+        run: ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v7
+        with:
+          name: A-II-Player-preview
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
       - name: Keep verification reports
         if: always()
         uses: actions/upload-artifact@v7
