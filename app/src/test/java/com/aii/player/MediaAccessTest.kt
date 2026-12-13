@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
 import com.aii.player.data.db.LibraryDatabaseHelper
@@ -131,6 +132,49 @@ class MediaAccessTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    @Config(sdk = [29, 30, 34, 37])
+    fun resumeStateSurvivesPermissionAndPendingChangesAcrossAndroidVersions() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<AiiApplication>()
+        val permissions = Shadows.shadowOf(app)
+        val provider = Robolectric.setupContentProvider(TestMediaProvider::class.java, MediaStore.AUTHORITY)
+        val library = app.libraryRepository
+        val grant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        suspend fun checkVisible(vararg ids: Long) {
+            assertTrue(library.refreshAll())
+            assertEquals(ids.toList(), library.videoItems.value.map { it.id })
+        }
+
+        permissions.grantPermissions(grant)
+        checkVisible(10, 20)
+        library.saveShortResumeState(video, 4455L, false)
+        provider.unavailable = "is_pending"
+        checkVisible(10)
+        assertEquals(video, library.getLastShortUri())
+        permissions.denyPermissions(grant)
+        checkVisible()
+        assertEquals(video, library.getLastShortUri())
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            permissions.grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            provider.ids = listOf(10L)
+            checkVisible(10)
+            assertEquals(video, library.getLastShortUri())
+        }
+        provider.ids = listOf(10L, 20L)
+        provider.unavailable = null
+        permissions.grantPermissions(grant)
+        checkVisible(10, 20)
+        assertEquals(4455L, library.getLastShortPositionMs())
+        provider.ids = listOf(10L)
+        checkVisible(10)
+        assertNull(library.getLastShortUri())
     }
 
     @Test fun loadingCursorIsNotACompletedScan() = checkPersistence("loading")
