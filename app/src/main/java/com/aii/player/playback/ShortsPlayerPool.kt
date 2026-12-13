@@ -51,7 +51,12 @@ class ShortsPlayerPool(context: Context) {
 
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
-    private var hasAudioFocus: Boolean = false
+    private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
+    private var hasAudioFocus = false
+    private var transientFocusLoss = false
+    private var backgroundPaused = false
+    private val mayPlay: Boolean
+        get() = isPoolActive && !backgroundPaused && !_isUserPaused.value && hasAudioFocus
     private var activeDiagnosticsSlot: PoolSlot? = null
     private var activeDiagnosticsListener: AnalyticsListener? = null
 
@@ -116,6 +121,15 @@ class ShortsPlayerPool(context: Context) {
                             }
                         }
                     }
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (boundUri == _activeUri.value && boundUri != null &&
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                ) {
+                    _isUserPaused.value = true
+                    abandonAudioFocus()
                 }
             }
 
@@ -231,19 +245,31 @@ class ShortsPlayerPool(context: Context) {
     private val _renderedUris = MutableStateFlow<Set<String>>(emptySet())
     val renderedUris: StateFlow<Set<String>> = _renderedUris.asStateFlow()
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                hasAudioFocus = false
-                activeSlot()?.player?.pause()
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                hasAudioFocus = true
-                if (isPoolActive && !_isUserPaused.value) {
-                    activeSlot()?.player?.let { p ->
-                        p.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
-                        p.play()
+    // A queued loss from an abandoned request must not interrupt a later request.
+    private fun newFocusListener() = object : AudioManager.OnAudioFocusChangeListener {
+        override fun onAudioFocusChange(focusChange: Int) {
+            if (focusListener !== this) return
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    hasAudioFocus = false
+                    transientFocusLoss = focusChange != AudioManager.AUDIOFOCUS_LOSS
+                    if (!transientFocusLoss) {
+                        _isUserPaused.value = true
+                        abandonAudioFocus()
+                    }
+                    activeSlot()?.player?.pause()
+                    _isActivePlaying.value = false
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasAudioFocus = true
+                    transientFocusLoss = false
+                    if (mayPlay) {
+                        activeSlot()?.player?.let { player ->
+                            player.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
+                            player.play()
+                        }
                     }
                 }
             }
@@ -369,7 +395,7 @@ class ShortsPlayerPool(context: Context) {
                     0L
                 }
 
-                val shouldPlayNow = isTargetActive && !_isUserPaused.value
+                val shouldPlayNow = isTargetActive && mayPlay
                 freeSlot.player.apply {
                     repeatMode = Player.REPEAT_MODE_ONE
                     playbackParameters = PlaybackParameters.DEFAULT
@@ -384,7 +410,7 @@ class ShortsPlayerPool(context: Context) {
                     existing.attachSurface(tv)
                 }
                 if (isTargetActive) {
-                    val shouldPlayNow = !_isUserPaused.value
+                    val shouldPlayNow = mayPlay
                     existing.player.apply {
                         repeatMode = Player.REPEAT_MODE_ONE
                         playbackParameters = PlaybackParameters.DEFAULT
@@ -419,7 +445,7 @@ class ShortsPlayerPool(context: Context) {
         if (currentActiveSlot != null) {
             _activeAspectRatio.value = currentActiveSlot.aspectRatio
             _isActivePlaying.value = currentActiveSlot.player.isPlaying ||
-                (currentActiveSlot.player.playWhenReady && !_isUserPaused.value)
+                (currentActiveSlot.player.playWhenReady && mayPlay)
         } else {
             _isActivePlaying.value = false
         }
@@ -490,8 +516,10 @@ class ShortsPlayerPool(context: Context) {
             slot.player.playWhenReady = false
             slot.player.pause()
             _isActivePlaying.value = false
+            abandonAudioFocus()
         } else {
             requestAudioFocusIfNeeded()
+            if (!mayPlay) return
             slot.player.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
             slot.player.playbackParameters = PlaybackParameters.DEFAULT
             if (slot.player.playbackState == Player.STATE_IDLE) {
@@ -525,6 +553,7 @@ class ShortsPlayerPool(context: Context) {
     }
 
     fun pauseForBackground() {
+        backgroundPaused = true
         val slot = activeSlot()
         if (slot != null) {
             slot.player.playWhenReady = false
@@ -537,9 +566,11 @@ class ShortsPlayerPool(context: Context) {
     }
 
     fun resumeFromForeground() {
+        backgroundPaused = false
         if (!isPoolActive || _isUserPaused.value) return
         val slot = activeSlot() ?: return
         requestAudioFocusIfNeeded()
+        if (!mayPlay) return
         slot.player.volume = LosslessRenderersFactory.ENFORCED_UNITY_GAIN
         if (slot.player.playbackState == Player.STATE_IDLE) {
             slot.player.prepare()
@@ -627,7 +658,7 @@ class ShortsPlayerPool(context: Context) {
     }
 
     private fun requestAudioFocusIfNeeded() {
-        if (hasAudioFocus) return
+        if (hasAudioFocus || transientFocusLoss || backgroundPaused || _isUserPaused.value) return
         val manager = audioManager ?: return
         val request = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
@@ -636,17 +667,26 @@ class ShortsPlayerPool(context: Context) {
                     .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            .setOnAudioFocusChangeListener(audioFocusListener)
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(newFocusListener().also { focusListener = it })
             .build()
             .also { audioFocusRequest = it }
         val result = runCatching { manager.requestAudioFocus(request) }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
-        hasAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (!hasAudioFocus) {
+            audioFocusRequest = null
+            focusListener = null
+            _isUserPaused.value = true
+        }
     }
 
     private fun abandonAudioFocus() {
-        val req = audioFocusRequest ?: return
-        runCatching { audioManager?.abandonAudioFocusRequest(req) }
+        val req = audioFocusRequest
+        audioFocusRequest = null
+        focusListener = null
         hasAudioFocus = false
+        transientFocusLoss = false
+        if (req != null) runCatching { audioManager?.abandonAudioFocusRequest(req) }
     }
 
     companion object {

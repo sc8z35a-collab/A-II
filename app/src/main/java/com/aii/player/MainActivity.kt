@@ -13,6 +13,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.graphics.Rect
 import android.graphics.drawable.Icon as AndroidIcon
 import android.os.Build
 import android.os.Bundle
@@ -189,7 +190,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (canEnterVideoPipNow()) {
+        // Android 12+ already handles this via setAutoEnterEnabled.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && canEnterVideoPipNow()) {
             val isShorts = viewModel.selectedTab.value == MainTab.SHORTS
             val aspect = if (isShorts) {
                 viewModel.shortsVideoAspectRatio.value
@@ -326,6 +328,14 @@ class MainActivity : ComponentActivity() {
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(rational)
             .setActions(listOf(prevAction, playPauseAction, nextAction))
+        val bounds = Rect()
+        if (window.decorView.getGlobalVisibleRect(bounds) && !bounds.isEmpty) {
+            val w = minOf(bounds.width(), (bounds.height() * clamped).roundToInt())
+            val h = minOf(bounds.height(), (bounds.width() / clamped).roundToInt())
+            val left = bounds.centerX() - w / 2
+            val top = bounds.centerY() - h / 2
+            if (w > 0 && h > 0) builder.setSourceRectHint(Rect(left, top, left + w, top + h))
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnter)
             builder.setSeamlessResizeEnabled(true)

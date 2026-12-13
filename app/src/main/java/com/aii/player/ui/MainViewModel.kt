@@ -554,8 +554,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 shortsPool.syncWindow(
                     videos = feed,
                     activeIndex = nextIdx,
-                    initialStartPositionMs = 0L,
-                    resetUserPaused = true
+                    initialStartPositionMs = shortPositionsByUri[nextUri]
+                        ?: if (restored == nextUri) repository.getLastShortPositionMs() else 0L,
+                    resetUserPaused = false
                 )
             }
         } else if (_selectedTab.value == MainTab.SHORTS) {
