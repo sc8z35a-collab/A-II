@@ -69,7 +69,8 @@ class PlaybackCoordinator(private val context: Context) {
         val startIndex: Int,
         val initialMode: PlaybackMode?,
         val queueDefaultMode: PlaybackMode?,
-        val startPositionMs: Long = 0L
+        val startPositionMs: Long = 0L,
+        val playWhenReady: Boolean = true
     )
 
     private data class PlaybackHistoryEntry(
@@ -497,9 +498,10 @@ class PlaybackCoordinator(private val context: Context) {
 
         suppressNextTransitionHistoryPush = true
         enforceLosslessParameters(player)
+        if (!request.playWhenReady) player.pause()
         player.setMediaItems(mediaItems, safeIndex, safeStartPos)
         player.prepare()
-        player.play()
+        if (request.playWhenReady) player.play()
 
         _currentTrack.value = targetTrack
         _currentMode.value = resolvedMode
@@ -856,9 +858,17 @@ class PlaybackCoordinator(private val context: Context) {
                 currentQueueIndex = newIndex
                 _currentMode.value = mode
                 trackModeOverrides[refreshed.trackId] = mode
-                pendingPlayRequest = pendingPlayRequest?.copy(
-                    tracks = nextQueue, startIndex = newIndex, initialMode = mode
-                )
+                fun remapPosition(pos: Long) = when {
+                    previousMode == PlaybackMode.VIDEO && !refreshed.hasVideo ->
+                        SyncPositionCalculator.videoToAudioPositionMs(pos, current.videoOffsetMs, refreshed.durationMs)
+                    current.audioItem != null && refreshed.audioItem == null && previousMode == PlaybackMode.AUDIO ->
+                        SyncPositionCalculator.audioToVideoPositionMs(pos, current.videoOffsetMs, refreshed.durationMs)
+                    else -> pos
+                }
+                pendingPlayRequest = pendingPlayRequest?.let {
+                    it.copy(tracks = nextQueue, startIndex = newIndex, initialMode = mode,
+                        startPositionMs = remapPosition(it.startPositionMs))
+                }
 
                 val p = activePlayer
                 if (p != null && p.mediaItemCount > 0 && previousQueue != nextQueue) {
@@ -876,13 +886,7 @@ class PlaybackCoordinator(private val context: Context) {
                         // survivor and map the live position when the source itself disappears.
                         switchGeneration++
                         val pos = p.currentPosition.coerceAtLeast(0L)
-                        val start = when {
-                            previousMode == PlaybackMode.VIDEO && !refreshed.hasVideo ->
-                                SyncPositionCalculator.videoToAudioPositionMs(pos, current.videoOffsetMs, refreshed.durationMs)
-                            current.audioItem != null && refreshed.audioItem == null && previousMode == PlaybackMode.AUDIO ->
-                                SyncPositionCalculator.audioToVideoPositionMs(pos, current.videoOffsetMs, refreshed.durationMs)
-                            else -> pos
-                        }
+                        val start = remapPosition(pos)
                         val resume = p.playWhenReady && p.playbackState != Player.STATE_ENDED
                         val items = nextQueue.map { track ->
                             val selected = resolveAllowedMode(track,
@@ -907,6 +911,10 @@ class PlaybackCoordinator(private val context: Context) {
     }
 
     fun togglePlayPause() {
+        pendingPlayRequest?.let {
+            pendingPlayRequest = it.copy(playWhenReady = !it.playWhenReady)
+            return
+        }
         val p = activePlayer ?: return
         if (p.playWhenReady && p.playbackState != Player.STATE_ENDED) {
             p.pause()
@@ -922,6 +930,7 @@ class PlaybackCoordinator(private val context: Context) {
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
+        pendingPlayRequest = pendingPlayRequest?.copy(startPositionMs = clamped)
         activePlayer?.seekTo(clamped)
         _playbackAnchor.value = _playbackAnchor.value.copy(
             positionMs = clamped,
@@ -1032,6 +1041,7 @@ class PlaybackCoordinator(private val context: Context) {
     }
 
     fun pausePlayback() {
+        pendingPlayRequest = pendingPlayRequest?.copy(playWhenReady = false)
         activePlayer?.pause()
     }
 
