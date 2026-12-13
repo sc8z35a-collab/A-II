@@ -67,7 +67,7 @@ object AudioDiagnosticsMonitor {
                 systemOutputSampleRateHz = info.systemOutputSampleRateHz,
                 systemFramesPerBuffer = info.systemFramesPerBuffer,
                 usbBitPerfectSupported = info.usbBitPerfectSupported,
-                usbBitPerfectApplied = info.usbBitPerfectActive ?: it.usbBitPerfectApplied
+                usbBitPerfectApplied = info.usbBitPerfectActive
             )
         }
     }
@@ -117,12 +117,24 @@ object AudioDiagnosticsMonitor {
             refreshSystemOutput(context)
             _signalPath.update {
                 it.copy(
+                    outputEncoding = audioTrackConfig.encoding,
+                    outputChannelMask = audioTrackConfig.channelConfig,
                     audioTrackSampleRateHz = audioTrackConfig.sampleRate,
                     audioTrackEncoding = formatAndroidAudioEncoding(audioTrackConfig.encoding),
                     audioTrackChannelConfig = formatChannelConfig(audioTrackConfig.channelConfig),
                     audioTrackBufferSizeBytes = audioTrackConfig.bufferSize,
                     audioTrackOffload = audioTrackConfig.offload
                 )
+            }
+        }
+
+        override fun onAudioTrackReleased(
+            eventTime: AnalyticsListener.EventTime,
+            audioTrackConfig: AudioSink.AudioTrackConfig
+        ) {
+            _signalPath.update {
+                it.copy(audioTrackSampleRateHz = 0, outputEncoding = 0, outputChannelMask = 0,
+                    audioTrackChannelConfig = "-", audioTrackEncoding = "-", audioTrackBufferSizeBytes = 0)
             }
         }
 
@@ -153,11 +165,14 @@ object AudioDiagnosticsMonitor {
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun formatPcmEncoding(encoding: Int): String = when (encoding) {
         C.ENCODING_PCM_8BIT -> "PCM_8BIT"
         C.ENCODING_PCM_16BIT -> "PCM_16BIT"
-        C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> "PCM_24BIT"
-        C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN -> "PCM_32BIT"
+        C.ENCODING_PCM_24BIT -> "PCM_24BIT_PACKED"
+        C.ENCODING_PCM_24BIT_BIG_ENDIAN -> "PCM_24BIT_BE"
+        C.ENCODING_PCM_32BIT -> "PCM_32BIT"
+        C.ENCODING_PCM_32BIT_BIG_ENDIAN -> "PCM_32BIT_BE"
         C.ENCODING_PCM_FLOAT -> "PCM_FLOAT"
         Format.NO_VALUE -> "MediaCodec標準出力"
         else -> "ENCODING($encoding)"

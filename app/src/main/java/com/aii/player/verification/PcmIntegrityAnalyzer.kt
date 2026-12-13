@@ -49,7 +49,7 @@ object PcmIntegrityAnalyzer {
             0.0
         }
 
-        val totalSamples = (maxBytes / 2).toLong()
+        val totalSamples = (maxBytes.toLong() + 1L) / 2L
         val comparableSamples = minBytes / 2
 
         val refBuf = ByteBuffer.wrap(referencePcm).order(ByteOrder.LITTLE_ENDIAN)
@@ -89,7 +89,7 @@ object PcmIntegrityAnalyzer {
 
         // Account for any trailing length mismatch as maximum error
         if (referencePcm.size != actualPcm.size) {
-            val extraSamples = (maxBytes - minBytes) / 2
+            val extraSamples = totalSamples - comparableSamples
             if (extraSamples > 0) {
                 maxAbsError = maxOf(maxAbsError, Short.MAX_VALUE.toInt())
                 sumSqDiff += extraSamples.toDouble() * FULL_SCALE_16BIT * FULL_SCALE_16BIT
@@ -119,7 +119,8 @@ object PcmIntegrityAnalyzer {
             if (maxAbsError == 0) 1.0 else 0.0
         }
 
-        val isBitExact = shaMatched &&
+        val isBitExact = shaMatched && sampleRateHz > 0 && channelCount > 0 &&
+            maxBytes % (channelCount * 2L) == 0L &&
             referencePcm.size == actualPcm.size &&
             maxAbsError == 0 &&
             matchingBits == totalBits &&
@@ -152,6 +153,7 @@ object PcmIntegrityAnalyzer {
      */
     fun injectSingleLsbAlteration(pcmBytes: ByteArray, sampleIndex: Int = 100): ByteArray {
         val copy = pcmBytes.copyOf()
+        require(sampleIndex in 0 until pcmBytes.size / 2) { "Invalid control sample index" }
         val byteOffset = sampleIndex * 2
         if (byteOffset + 1 < copy.size) {
             val buf = ByteBuffer.wrap(copy).order(ByteOrder.LITTLE_ENDIAN)

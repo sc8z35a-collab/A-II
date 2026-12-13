@@ -80,6 +80,7 @@ fun VerificationScreen(
     onTogglePipEnabled: (Boolean) -> Unit,
     onToggleAutoHidePlayerUi: (Boolean) -> Unit,
     onRunVerification: () -> Unit,
+    onManageAccess: (() -> Unit)?,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -120,6 +121,13 @@ fun VerificationScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (onManageAccess != null) {
+                item(key = "media_access") {
+                    OutlinedButton(onClick = onManageAccess) {
+                        Text("音楽・動画へのアクセスを管理", color = AccentBlue)
+                    }
+                }
+            }
             item(key = "toggle_artist") {
                 SettingToggleRow(
                     label = "アーティスト名",
@@ -174,18 +182,18 @@ fun VerificationScreen(
 @Composable
 private fun LiveAudioDiagnosticsCard(signalPath: AudioSignalPathState) {
     val passthroughColor = when {
-        signalPath.audioProcessorCount < 0 -> TextSecondary
+        !signalPath.hasComparableFormats -> TextSecondary
         signalPath.isStrictPassthroughValid -> VerifiedGreen
         else -> VideoRed
     }
     val passthroughLabel = when {
-        signalPath.audioProcessorCount < 0 -> "未初期化"
-        signalPath.isStrictPassthroughValid -> "PASS (DSP=0 / 1.0x / Gain=1.0)"
-        else -> "非パススルー検出"
+        !signalPath.hasComparableFormats -> "判定不可"
+        signalPath.isStrictPassthroughValid -> "形式一致・等倍・等ゲイン"
+        else -> "形式変換または再生条件の変更あり"
     }
     val usbBitPerfectLabel = when {
-        signalPath.usbBitPerfectSupported == null -> "USB DAC未接続"
-        signalPath.usbBitPerfectApplied == true -> "適用済 (BIT_PERFECT)"
+        signalPath.usbBitPerfectSupported == null -> "USB出力未確認"
+        signalPath.usbBitPerfectApplied == true -> "優先設定済 (BIT_PERFECT)"
         signalPath.usbBitPerfectSupported == true -> "対応 (未適用)"
         else -> "非対応"
     }
@@ -219,7 +227,7 @@ private fun LiveAudioDiagnosticsCard(signalPath: AudioSignalPathState) {
         }
         HorizontalDivider(color = SurfaceHairline, thickness = 0.5.dp)
 
-        DiagnosticRow("パススルー状態", passthroughLabel, valueColor = passthroughColor)
+        DiagnosticRow("入力とAudioTrackの比較", passthroughLabel, valueColor = passthroughColor)
         DiagnosticRow(
             "ソース",
             if (signalPath.activeTitle.isNotBlank()) "${signalPath.sourceKindLabel} / ${signalPath.activeTitle}" else "-"
@@ -288,7 +296,7 @@ private fun ManualPipelineVerificationCard(
             color = TextPrimary
         )
         Text(
-            text = "実稼働する LosslessRenderersFactory と DefaultAudioSink に 48kHz / 44.1kHz WAV と +1 LSB 対照波形を実際に通し、AudioOutput.write() 到達バイトを検証します。",
+            text = "16bit WAV（48 / 44.1 kHz）の先頭20msを除き、アプリ内で AudioOutput.write() に届く値を比較します。OSやDACの出力は測定対象外です。",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary
         )

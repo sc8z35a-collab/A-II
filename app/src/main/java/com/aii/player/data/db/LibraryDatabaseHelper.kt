@@ -283,6 +283,23 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         return result
     }
 
+    fun toggleFavorite(itemKey: String, linkedKey: String?) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val saved = getFavoriteKeys()
+            if (itemKey in saved || (linkedKey != null && linkedKey in saved)) {
+                setFavorite(itemKey, false)
+                if (linkedKey != null) setFavorite(linkedKey, false)
+            } else {
+                setFavorite(itemKey, true)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun setFavorite(itemKey: String, favorite: Boolean) {
         val db = writableDatabase
         if (favorite) {

@@ -50,11 +50,7 @@ object SystemAudioInspector {
         val deviceName = activeDevice?.productName?.toString()?.takeIf { it.isNotBlank() }
             ?: deviceTypeLabel
 
-        val outputs = runCatching {
-            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        }.getOrDefault(emptyArray())
         val usbDevice = activeDevice?.takeIf { isUsbAudioDevice(it.type) }
-            ?: outputs.firstOrNull { isUsbAudioDevice(it.type) }
 
         val usbBitPerfectSupported = checkUsbBitPerfectSupport(audioManager, usbDevice)
         val usbBitPerfectActive = checkUsbBitPerfectActive(audioManager, mediaAttrs, usbDevice)
@@ -175,8 +171,9 @@ object SystemAudioInspector {
             ?: return UsbBitPerfectResult(false, false, false, sampleRateHz, encoding)
 
         return runCatching {
-            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            val usbDevice = outputs.firstOrNull { isUsbAudioDevice(it.type) }
+            val mediaAttrs = buildPlatformMediaAttributes()
+            val usbDevice = resolveActiveMediaOutput(audioManager, mediaAttrs).first
+                ?.takeIf { isUsbAudioDevice(it.type) }
                 ?: return@runCatching UsbBitPerfectResult(
                     usbConnected = false,
                     supported = false,
@@ -204,17 +201,7 @@ object SystemAudioInspector {
                 fmt.sampleRate == sampleRateHz &&
                     fmt.encoding == encoding &&
                     (channelMask == 0 || fmt.channelMask == channelMask)
-            } ?: bitPerfectAttrs.firstOrNull { attr ->
-                attr.format.sampleRate == sampleRateHz && attr.format.encoding == encoding
-            } ?: bitPerfectAttrs
-                .filter { attr ->
-                    attr.format.sampleRate == sampleRateHz &&
-                        (channelMask == 0 || attr.format.channelMask == channelMask)
-                }
-                .maxByOrNull { encodingPrecisionRank(it.format.encoding) }
-                ?: bitPerfectAttrs
-                    .filter { attr -> attr.format.sampleRate == sampleRateHz }
-                    .maxByOrNull { encodingPrecisionRank(it.format.encoding) }
+            }
                 ?: return@runCatching UsbBitPerfectResult(
                     usbConnected = true,
                     supported = true,
@@ -223,7 +210,6 @@ object SystemAudioInspector {
                     requestedEncoding = encoding
                 )
 
-            val mediaAttrs = buildPlatformMediaAttributes()
             val applied = audioManager.setPreferredMixerAttributes(mediaAttrs, usbDevice, bestMatch)
             UsbBitPerfectResult(
                 usbConnected = true,
@@ -235,14 +221,6 @@ object SystemAudioInspector {
         }.getOrElse {
             UsbBitPerfectResult(false, false, false, sampleRateHz, encoding)
         }
-    }
-
-    private fun encodingPrecisionRank(encoding: Int): Int = when (encoding) {
-        android.media.AudioFormat.ENCODING_PCM_32BIT -> 4
-        android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
-        android.media.AudioFormat.ENCODING_PCM_FLOAT -> 2
-        android.media.AudioFormat.ENCODING_PCM_16BIT -> 1
-        else -> 0
     }
 
     private fun describeDeviceType(type: Int): String = when (type) {

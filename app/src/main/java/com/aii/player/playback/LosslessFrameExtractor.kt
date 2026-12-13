@@ -249,21 +249,21 @@ object LosslessFrameExtractor {
         retriever: MediaMetadataRetriever,
         timeUs: Long
     ): Pair<Bitmap, Boolean>? {
-        val params = MediaMetadataRetriever.BitmapParams().apply {
-            preferredConfig = Bitmap.Config.ARGB_8888
+        fun decode(option: Int): Bitmap? {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val withConfig = runCatching {
+                    val params = MediaMetadataRetriever.BitmapParams().apply {
+                        preferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    retriever.getFrameAtTime(timeUs, option, params)
+                }.getOrNull()
+                if (withConfig != null) return withConfig
+            }
+            return runCatching { retriever.getFrameAtTime(timeUs, option) }.getOrNull()
         }
-        val exact = runCatching {
-            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, params)
-        }.getOrNull() ?: runCatching {
-            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-        }.getOrNull()
-        if (exact != null) return exact to false
 
-        val syncFallback = runCatching {
-            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, params)
-        }.getOrNull() ?: runCatching {
-            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-        }.getOrNull()
+        decode(MediaMetadataRetriever.OPTION_CLOSEST)?.let { return it to false }
+        val syncFallback = decode(MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         return syncFallback?.let { it to true }
     }
 
@@ -296,10 +296,8 @@ object LosslessFrameExtractor {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/A-II Player")
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/A-II Player")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
         }
 
         val itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -317,12 +315,14 @@ object LosslessFrameExtractor {
             val publish = ContentValues().apply {
                 put(MediaStore.Images.Media.WIDTH, dims.first)
                 put(MediaStore.Images.Media.HEIGHT, dims.second)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.IS_PENDING, 0)
-                }
+                put(MediaStore.Images.Media.IS_PENDING, 0)
             }
-            resolver.update(itemUri, publish, null, null)
-            dims
+            if (resolver.update(itemUri, publish, null, null) == 1) {
+                dims
+            } else {
+                runCatching { resolver.delete(itemUri, null, null) }
+                null
+            }
         } catch (_: Throwable) {
             runCatching { resolver.delete(itemUri, null, null) }
             null
