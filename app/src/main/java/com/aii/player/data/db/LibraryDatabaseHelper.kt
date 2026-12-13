@@ -287,13 +287,13 @@ class LibraryDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val saved = getFavoriteKeys()
-            if (itemKey in saved || (linkedKey != null && linkedKey in saved)) {
-                setFavorite(itemKey, false)
-                if (linkedKey != null) setFavorite(linkedKey, false)
+            // Deleting by primary key also handles old pairs with both sides favorited.
+            val removed = if (linkedKey == null) {
+                db.delete("favorites", "item_key = ?", arrayOf(itemKey))
             } else {
-                setFavorite(itemKey, true)
+                db.delete("favorites", "item_key IN (?, ?)", arrayOf(itemKey, linkedKey))
             }
+            if (removed == 0) setFavorite(itemKey, true)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

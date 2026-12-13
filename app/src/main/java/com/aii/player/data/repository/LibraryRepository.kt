@@ -25,13 +25,15 @@ data class DeviceMediaSnapshot(
     val revision: Long = 0L
 )
 
-class LibraryRepository(context: Context) {
+class LibraryRepository(context: Context) : java.io.Closeable {
 
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val dbHelper = LibraryDatabaseHelper(appContext)
     private val scanner = MediaStoreScanner(appContext)
     private val refreshMutex = Mutex()
+
+    override fun close() = dbHelper.close()
 
     private var rawAudioItems: List<AudioItem> = emptyList()
     private var rawVideoItems: List<VideoItem> = emptyList()

@@ -98,6 +98,22 @@ class LibraryDatabaseTest {
     }
 
     @Test
+    fun togglingAPairClearsEitherAliasAndPreservesUnrelatedFavorites() {
+        val audio = "content://media/external/audio/media/1"
+        val video = "content://media/external/video/media/2"
+        val other = "content://media/external/audio/media/3"
+        db.setFavorite(other, true)
+        db.setFavorite(video, true)
+        db.toggleFavorite(audio, video)
+        assertEquals(setOf(other), db.getFavoriteKeys())
+        db.toggleFavorite(video, audio)
+        assertEquals(setOf(video, other), db.getFavoriteKeys())
+        db.setFavorite(audio, true)
+        db.toggleFavorite(video, audio)
+        assertEquals(setOf(other), db.getFavoriteKeys())
+    }
+
+    @Test
     fun favorites_togglePersistsCorrectly() {
         val songKey = "content://media/external/audio/media/55"
         val videoKey = "content://media/external/video/media/88"
