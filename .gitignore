@@ -10,3 +10,7 @@
 .cxx
 *.jks
 *.keystore
+.kotlin/
+__pycache__/
+*.p12
+*.apk
